@@ -907,6 +907,9 @@
                         <button type="button" class="btn-sig-action" id="btnSyncFromAppsScript1" onclick="handleSyncFromAppsScript1()" style="white-space: nowrap; padding: 8px 14px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-weight: 600; cursor: pointer;" title="Tải dữ liệu mới nhất từ Apps Script">
                             <i class="fa-solid fa-arrows-rotate"></i> Đồng Bộ Ngay
                         </button>
+                        <button type="button" class="btn-sig-action" id="btnClearAppsScriptUrl1" onclick="handleClearAppsScriptUrl1()" style="white-space: nowrap; padding: 8px 14px; background: #fff1f2; border: 1px solid #fecdd3; color: #e11d48; font-weight: 600; cursor: pointer;" title="Ngắt kết nối Apps Script để dùng link Google Sheet công khai">
+                            <i class="fa-solid fa-link-slash"></i> Ngắt Kết Nối
+                        </button>
                     </div>
                     <div id="appsScriptStatusDesc1" style="font-size: 11.5px; color: #64748b; margin-top: 6px;">
                         <i class="fa-solid fa-circle-info text-sky"></i> Trạng thái hiện tại: <span id="appsScriptStatusText1" style="font-weight: 600; color: #e11d48;">Chưa kết nối link Apps Script</span>
@@ -945,9 +948,21 @@
 function doGet(e) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getActiveSheet();
-    var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "read";
-    var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
+    // Tự động tìm sheet có dữ liệu (hỗ trợ cả khi có nhiều tab)
+    var sheet = null;
+    if (e && e.parameter && e.parameter.gid) {
+      var targetGid = parseInt(e.parameter.gid, 10);
+      var allSheets = ss.getSheets();
+      for (var s = 0; s < allSheets.length; s++) {
+        if (allSheets[s].getSheetId() === targetGid) { sheet = allSheets[s]; break; }
+      }
+    }
+    if (!sheet) {
+      sheet = ss.getActiveSheet() || ss.getSheets()[0];
+    }
+
+    var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : "read";
+    var callback = (e && e.parameter && e.parameter.callback) ? e.parameter.callback : null;
 
     if (action === "ping") {
       return respondJson({ status: "success", message: "Apps Script Trang 1 đã kết nối thành công!" }, callback);
@@ -955,58 +970,52 @@ function doGet(e) {
 
     var lastRow = sheet.getLastRow();
     var lastCol = sheet.getLastColumn();
-    if (lastRow &lt; 2) {
+    if (lastRow < 1) {
       return respondJson({ status: "success", count: 0, data: [] }, callback);
     }
 
-    // Đọc toàn bộ phạm vi bao gồm dòng tiêu đề để tự động nhận diện cột
+    // Đọc toàn bộ chuỗi hiển thị thực tế (nhanh, nhẹ và triệt tiêu hoàn toàn lệch múi giờ UTC)
     var range = sheet.getRange(1, 1, lastRow, Math.max(4, lastCol));
     var displayValues = range.getDisplayValues();
-    var rawValues = range.getValues();
 
-    // Tự động nhận diện cột từ dòng tiêu đề (Dòng 1)
-    var headerRow = displayValues[0] || [];
+    if (!displayValues || displayValues.length === 0) {
+      return respondJson({ status: "success", count: 0, data: [] }, callback);
+    }
+
+    // Tự động nhận diện dòng 1 có phải dòng tiêu đề hay là dòng dữ liệu câu hỏi đầu tiên
+    var firstRow = displayValues[0] || [];
+    var isHeader = false;
     var colId = 0, colQuestion = 1, colAnswer = 2, colTime = 3;
 
-    for (var c = 0; c &lt; headerRow.length; c++) {
-      var h = String(headerRow[c] || "").toLowerCase().trim();
+    for (var c = 0; c < firstRow.length; c++) {
+      var h = String(firstRow[c] || "").toLowerCase().trim();
       if (h.indexOf("id") !== -1 || h.indexOf("mã") !== -1 || h.indexOf("stt") !== -1) {
-        colId = c;
-      } else if (h.indexOf("câu hỏi") !== -1 || h.indexOf("question") !== -1 || h.indexOf("nội dung") !== -1 || h.indexOf("tiêu đề") !== -1) {
-        colQuestion = c;
-      } else if (h.indexOf("trả lời") !== -1 || h.indexOf("answer") !== -1 || h.indexOf("phản hồi") !== -1 || h.indexOf("giải đáp") !== -1) {
-        colAnswer = c;
+        colId = c; isHeader = true;
+      } else if (h.indexOf("câu hỏi") !== -1 || h.indexOf("question") !== -1 || h.indexOf("nội dung") !== -1) {
+        colQuestion = c; isHeader = true;
+      } else if (h.indexOf("trả lời") !== -1 || h.indexOf("answer") !== -1 || h.indexOf("phản hồi") !== -1) {
+        colAnswer = c; isHeader = true;
       } else if (h.indexOf("thời gian") !== -1 || h.indexOf("ngày") !== -1 || h.indexOf("time") !== -1 || h.indexOf("date") !== -1 || h.indexOf("timestamp") !== -1) {
-        colTime = c;
+        colTime = c; isHeader = true;
       }
     }
 
-    var tz = ss.getSpreadsheetTimeZone() || "GMT+7";
+    var startIdx = isHeader ? 1 : 0;
     var records = [];
 
-    // Duyệt từ dòng 2 (bỏ qua dòng tiêu đề)
-    for (var i = 1; i &lt; displayValues.length; i++) {
-      var dispRow = displayValues[i];
-      var rawRow = rawValues[i];
+    for (var i = startIdx; i < displayValues.length; i++) {
+      var row = displayValues[i];
+      var id = String(row[colId] !== undefined ? row[colId] : "").trim();
+      var question = String(row[colQuestion] !== undefined ? row[colQuestion] : "").trim();
+      var answer = String(row[colAnswer] !== undefined ? row[colAnswer] : "").trim();
+      var time = String(row[colTime] !== undefined ? row[colTime] : "").trim();
 
-      var id = String(dispRow[colId] !== undefined ? dispRow[colId] : "").trim();
-      var question = String(dispRow[colQuestion] !== undefined ? dispRow[colQuestion] : "").trim();
-      var answer = String(dispRow[colAnswer] !== undefined ? dispRow[colAnswer] : "").trim();
-
-      // Lấy thời gian: Ưu tiên chuỗi hiển thị thực tế trên ô (không bị lệch múi giờ UTC)
-      var time = String(dispRow[colTime] !== undefined ? dispRow[colTime] : "").trim();
-
-      // Nếu ô thời gian hiển thị rỗng nhưng rawValues chứa đối tượng Date
-      if (!time &amp;&amp; rawRow &amp;&amp; rawRow[colTime] instanceof Date) {
-        time = Utilities.formatDate(rawRow[colTime], tz, "dd/MM/yyyy HH:mm:ss");
-      }
-
-      // Quét tìm ngày ở các cột phụ nếu ô thời gian bị trống
+      // Nếu ô thời gian bị trống ở cột chính, quét tìm ở các cột phụ
       if (!time) {
-        for (var k = 0; k &lt; dispRow.length; k++) {
+        for (var k = 0; k < row.length; k++) {
           if (k === colQuestion || k === colAnswer) continue;
-          var testVal = String(dispRow[k] || "").trim();
-          if (testVal &amp;&amp; /\d{1,2}[\/\-\.]\d{1,2}/.test(testVal)) {
+          var testVal = String(row[k] || "").trim();
+          if (testVal && /\d{1,2}[\/\-\.]\d{1,2}/.test(testVal)) {
             time = testVal;
             break;
           }
@@ -1015,7 +1024,7 @@ function doGet(e) {
 
       if (question || answer || id) {
         records.push({
-          id: id || String(i),
+          id: id || String(i + 1),
           question: question,
           answer: answer,
           time: time
@@ -1033,7 +1042,7 @@ function doGet(e) {
     return respondJson({
       status: "error",
       message: err.toString()
-    }, (e &amp;&amp; e.parameter) ? e.parameter.callback : null);
+    }, (e && e.parameter) ? e.parameter.callback : null);
   }
 }
 
@@ -1163,6 +1172,6 @@ function respondJson(obj, callback) {
     <div class="toast-container" id="toastContainer"></div>
 
     <script src="sheet_data.js"></script>
-    <script src="app.js?v=20261119_1150"></script>
+    <script src="app.js?v=20261125_1130"></script>
 </body>
 </html>
