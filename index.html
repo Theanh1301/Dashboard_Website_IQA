@@ -959,21 +959,63 @@ function doGet(e) {
       return respondJson({ status: "success", count: 0, data: [] }, callback);
     }
 
-    // Đọc từ dòng 2 (bỏ qua dòng tiêu đề), lấy 4 cột: ID, Câu hỏi, Câu trả lời, Thời gian
-    var range = sheet.getRange(2, 1, lastRow - 1, Math.max(4, lastCol));
+    // Đọc toàn bộ phạm vi bao gồm dòng tiêu đề để tự động nhận diện cột
+    var range = sheet.getRange(1, 1, lastRow, Math.max(4, lastCol));
+    var displayValues = range.getDisplayValues();
     var rawValues = range.getValues();
+
+    // Tự động nhận diện cột từ dòng tiêu đề (Dòng 1)
+    var headerRow = displayValues[0] || [];
+    var colId = 0, colQuestion = 1, colAnswer = 2, colTime = 3;
+
+    for (var c = 0; c &lt; headerRow.length; c++) {
+      var h = String(headerRow[c] || "").toLowerCase().trim();
+      if (h.indexOf("id") !== -1 || h.indexOf("mã") !== -1 || h.indexOf("stt") !== -1) {
+        colId = c;
+      } else if (h.indexOf("câu hỏi") !== -1 || h.indexOf("question") !== -1 || h.indexOf("nội dung") !== -1 || h.indexOf("tiêu đề") !== -1) {
+        colQuestion = c;
+      } else if (h.indexOf("trả lời") !== -1 || h.indexOf("answer") !== -1 || h.indexOf("phản hồi") !== -1 || h.indexOf("giải đáp") !== -1) {
+        colAnswer = c;
+      } else if (h.indexOf("thời gian") !== -1 || h.indexOf("ngày") !== -1 || h.indexOf("time") !== -1 || h.indexOf("date") !== -1 || h.indexOf("timestamp") !== -1) {
+        colTime = c;
+      }
+    }
+
+    var tz = ss.getSpreadsheetTimeZone() || "GMT+7";
     var records = [];
 
-    for (var i = 0; i &lt; rawValues.length; i++) {
-      var row = rawValues[i];
-      var id = String(row[0] !== undefined ? row[0] : "").trim();
-      var question = String(row[1] !== undefined ? row[1] : "").trim();
-      var answer = String(row[2] !== undefined ? row[2] : "").trim();
-      var time = String(row[3] !== undefined ? row[3] : "").trim();
+    // Duyệt từ dòng 2 (bỏ qua dòng tiêu đề)
+    for (var i = 1; i &lt; displayValues.length; i++) {
+      var dispRow = displayValues[i];
+      var rawRow = rawValues[i];
+
+      var id = String(dispRow[colId] !== undefined ? dispRow[colId] : "").trim();
+      var question = String(dispRow[colQuestion] !== undefined ? dispRow[colQuestion] : "").trim();
+      var answer = String(dispRow[colAnswer] !== undefined ? dispRow[colAnswer] : "").trim();
+
+      // Lấy thời gian: Ưu tiên chuỗi hiển thị thực tế trên ô (không bị lệch múi giờ UTC)
+      var time = String(dispRow[colTime] !== undefined ? dispRow[colTime] : "").trim();
+
+      // Nếu ô thời gian hiển thị rỗng nhưng rawValues chứa đối tượng Date
+      if (!time &amp;&amp; rawRow &amp;&amp; rawRow[colTime] instanceof Date) {
+        time = Utilities.formatDate(rawRow[colTime], tz, "dd/MM/yyyy HH:mm:ss");
+      }
+
+      // Quét tìm ngày ở các cột phụ nếu ô thời gian bị trống
+      if (!time) {
+        for (var k = 0; k &lt; dispRow.length; k++) {
+          if (k === colQuestion || k === colAnswer) continue;
+          var testVal = String(dispRow[k] || "").trim();
+          if (testVal &amp;&amp; /\d{1,2}[\/\-\.]\d{1,2}/.test(testVal)) {
+            time = testVal;
+            break;
+          }
+        }
+      }
 
       if (question || answer || id) {
         records.push({
-          id: id || String(i + 1),
+          id: id || String(i),
           question: question,
           answer: answer,
           time: time

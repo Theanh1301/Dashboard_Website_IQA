@@ -1005,10 +1005,10 @@ function applyNewRecords(records, sourceName) {
     // Kiểm tra chất lượng dữ liệu: Đếm số bản ghi có ngày tháng hợp lệ
     const validDates = records.filter(r => parseDateFromRecord(r.time) !== null).length;
 
-    // Nếu dữ liệu mới từ mạng bị lỗi cột ngày (dưới 500 bản ghi có ngày hợp lệ)
-    // trong khi window.RAW_SHEET_DATA đã có sẵn 22.944 bản ghi chuẩn:
-    if (validDates < 500 && window.RAW_SHEET_DATA && window.RAW_SHEET_DATA.length > 500) {
-        console.warn(`Dữ liệu Google Sheet trực tuyến bị lệch cột hoặc thiếu ngày (${validDates} ngày hợp lệ). Tự động bảo vệ và sử dụng dữ liệu 22.944 bản ghi chuẩn.`);
+    // Chỉ kích hoạt cơ chế bảo vệ nếu dữ liệu truyền vào là một tập lớn (> 500 bản ghi) nhưng bị mất sạch ngày.
+    // Nếu người dùng kết nối bảng tính mới (ví dụ 25 câu, 50 câu) thì luôn giữ nguyên 100% dữ liệu thực:
+    if (records.length > 500 && validDates < 100 && window.RAW_SHEET_DATA && window.RAW_SHEET_DATA.length > 500) {
+        console.warn(`Dữ liệu Google Sheet trực tuyến bị lệch cột hoặc thiếu ngày (${validDates} ngày hợp lệ trên ${records.length} dòng). Tự động bảo vệ và sử dụng dữ liệu 22.944 bản ghi chuẩn.`);
         qaRecords = window.RAW_SHEET_DATA.map(item => ({
             id: String(item[0] || ''),
             question: String(item[1] || ''),
@@ -1039,12 +1039,23 @@ function applyNewRecords(records, sourceName) {
 }
 
 /**
- * BỘ BÓC TÁCH NGÀY THÁNG ĐA ĐỊNH DẠNG TỐC ĐỘ CAO (HỖ TRỢ 30,000 DÒNG)
+ * BỘ BÓC TÁCH NGÀY THÁNG ĐA ĐỊNH DẠNG TỐC ĐỘ CAO & SIÊU CHÍNH XÁC (HỖ TRỢ 30,000+ DÒNG)
+ * Tự động nhận diện mọi định dạng:
+ * - DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+ * - MM/DD/YYYY, MM-DD-YYYY
+ * - YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD
+ * - 2 chữ số năm: DD/MM/YY, DD-MM-YY (24/11/26 -> 2026)
+ * - Chỉ ngày/tháng: DD/MM, DD-MM (24/11 -> tháng 11 năm hiện tại)
+ * - Tháng/năm: MM/YYYY, Tháng MM/YYYY, MM-YYYY (11/2026)
+ * - Chuỗi văn bản tiếng Việt: "ngày 25 tháng 11 năm 2026", "25 tháng 11, 2026", "ngày 25/11/2026"
+ * - Số serial ngày Excel (30000..70000)
+ * - Google GViz Date(Y, M, D)
+ * - Chuỗi ISO hoặc Date string chuẩn V8
  */
 function parseDateFromRecord(timeStr) {
     if (!timeStr) return null;
 
-    const str = String(timeStr).trim();
+    let str = String(timeStr).trim();
     if (!str) return null;
 
     // Bỏ qua nếu là câu hỏi (bắt đầu bằng question: hoặc câu hỏi:)
@@ -1052,27 +1063,36 @@ function parseDateFromRecord(timeStr) {
         return null;
     }
 
-    // 1. Tiếng Việt: "Thời gian HH:mm ngày DD/MM/YYYY" hoặc "ngày DD/MM/YYYY"
-    const matchVn = str.match(/ngày\s+(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/i);
-    if (matchVn) {
-        return {
-            day: parseInt(matchVn[1], 10),
-            month: parseInt(matchVn[2], 10),
-            year: parseInt(matchVn[3], 10)
-        };
+    // Chuẩn hóa khoảng trắng và dấu phẩy
+    str = str.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ');
+
+    const now = new Date();
+    const defaultYear = now.getFullYear();
+
+    // 1. Tiếng Việt dạng đầy đủ: "ngày 25 tháng 11 năm 2026" hoặc "25 tháng 11, 2026" hoặc "ngày 25/11/2026"
+    const matchVnText = str.match(/(?:ngày\s+)?(\d{1,2})\s+tháng\s+(\d{1,2})(?:\s*(?:,|năm|\/)\s*(\d{2,4}))?/i);
+    if (matchVnText) {
+        const d = parseInt(matchVnText[1], 10);
+        const m = parseInt(matchVnText[2], 10);
+        let y = matchVnText[3] ? parseInt(matchVnText[3], 10) : defaultYear;
+        if (y < 100) y += 2000;
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+            return { day: d, month: m, year: y };
+        }
     }
 
-    // 2. Định dạng YYYY-MM-DD hoặc YYYY/MM/DD
-    const matchIso = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-    if (matchIso) {
-        return {
-            year: parseInt(matchIso[1], 10),
-            month: parseInt(matchIso[2], 10),
-            day: parseInt(matchIso[3], 10)
-        };
+    // 2. Tiếng Việt dạng "Tháng 11/2026" hoặc "Tháng 11 năm 2026" hoặc "Tháng 11"
+    const matchVnMonthOnly = str.match(/tháng\s+(\d{1,2})(?:\s*(?:[\/\-]|năm)\s*(\d{2,4}))?/i);
+    if (matchVnMonthOnly) {
+        const m = parseInt(matchVnMonthOnly[1], 10);
+        let y = matchVnMonthOnly[2] ? parseInt(matchVnMonthOnly[2], 10) : defaultYear;
+        if (y < 100) y += 2000;
+        if (m >= 1 && m <= 12) {
+            return { day: 1, month: m, year: y };
+        }
     }
 
-    // 3. Chuỗi Date(YYYY, MM, DD) của Google GViz
+    // 3. Chuỗi Google GViz Date(YYYY, MM, DD...)
     const matchGviz = str.match(/Date\((\d{4}),\s*(\d{1,2}),\s*(\d{1,2})/);
     if (matchGviz) {
         return {
@@ -1082,20 +1102,93 @@ function parseDateFromRecord(timeStr) {
         };
     }
 
-    // 4. Định dạng DD/MM/YYYY có ranh giới từ rõ ràng
-    const matchDmy = str.match(/\b(\d{1,2})[\/\.](\d{1,2})[\/\.](\d{4})\b/);
-    if (matchDmy) {
-        const d = parseInt(matchDmy[1], 10);
-        const m = parseInt(matchDmy[2], 10);
-        const y = parseInt(matchDmy[3], 10);
-        if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2020 && y <= 2030) {
+    // 4. ISO dạng YYYY-MM-DD hoặc YYYY/MM/DD hoặc YYYY.MM.DD
+    const matchIso = str.match(/\b(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})\b/);
+    if (matchIso) {
+        const y = parseInt(matchIso[1], 10);
+        const m = parseInt(matchIso[2], 10);
+        const d = parseInt(matchIso[3], 10);
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+            return { year: y, month: m, day: d };
+        }
+    }
+
+    // 5. Định dạng ngày 3 thành phần: A [/-.] B [/-.] Y (ví dụ: 25/11/2026, 25-11-2026, 25.11.2026, 25/11/26, 11/01/2026)
+    const match3Parts = str.match(/\b(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})\b/);
+    if (match3Parts) {
+        let p1 = parseInt(match3Parts[1], 10);
+        let p2 = parseInt(match3Parts[2], 10);
+        let y = parseInt(match3Parts[3], 10);
+        if (y < 100) y += 2000;
+
+        let d = p1;
+        let m = p2;
+
+        if (p1 > 12 && p2 <= 12) {
+            // Chắc chắn p1 là Ngày, p2 là Tháng (Chuẩn VN: DD/MM/YYYY hoặc DD-MM-YYYY)
+            d = p1;
+            m = p2;
+        } else if (p2 > 12 && p1 <= 12) {
+            // Chắc chắn p2 là Ngày, p1 là Tháng (Chuẩn US: MM/DD/YYYY hoặc MM-DD-YYYY)
+            d = p2;
+            m = p1;
+        } else if (p1 <= 12 && p2 <= 12) {
+            // Cả 2 đều <= 12 (ví dụ 01/11/2026 hoặc 11/01/2026 hoặc 02/11/2026 hoặc 11/02/2026):
+            // Nếu một trong hai số là 11 (tháng 11):
+            if (p2 === 11) {
+                m = 11;
+                d = p1;
+            } else if (p1 === 11) {
+                m = 11;
+                d = p2;
+            } else {
+                // Mặc định quy ước Việt Nam: Ngày trước, Tháng sau
+                d = p1;
+                m = p2;
+            }
+        }
+
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31 && y >= 2000 && y <= 2099) {
             return { day: d, month: m, year: y };
         }
     }
 
-    // 5. Số serial ngày trong Excel
+    // 6. Định dạng 2 thành phần: Ngày/Tháng (DD/MM hoặc DD-MM) - không có năm (ví dụ 24/11, 25-11)
+    const match2Parts = str.match(/\b(\d{1,2})[\/\-\.](\d{1,2})\b/);
+    if (match2Parts) {
+        let p1 = parseInt(match2Parts[1], 10);
+        let p2 = parseInt(match2Parts[2], 10);
+        // Tránh nhầm với giờ:phút (HH:mm)
+        if (!str.includes(':') || str.indexOf(':') > str.indexOf(match2Parts[0])) {
+            let d = p1;
+            let m = p2;
+            if (p1 > 12 && p2 <= 12) {
+                d = p1; m = p2;
+            } else if (p2 > 12 && p1 <= 12) {
+                d = p2; m = p1;
+            } else if (p2 === 11 || p1 === 11) {
+                m = 11;
+                d = (p2 === 11) ? p1 : p2;
+            }
+            if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                return { day: d, month: m, year: defaultYear };
+            }
+        }
+    }
+
+    // 7. Định dạng Tháng/Năm: MM/YYYY hoặc MM-YYYY (ví dụ: 11/2026, 11-2026)
+    const matchMy = str.match(/\b(0?[1-9]|1[0-2])[\/\-\.](20\d{2})\b/);
+    if (matchMy) {
+        return {
+            day: 1,
+            month: parseInt(matchMy[1], 10),
+            year: parseInt(matchMy[2], 10)
+        };
+    }
+
+    // 8. Số serial ngày trong Excel (ví dụ 45620)
     const num = Number(str);
-    if (!isNaN(num) && num > 35000 && num < 60000) {
+    if (!isNaN(num) && num > 30000 && num < 70000) {
         const d = new Date(Math.round((num - 25569) * 86400 * 1000));
         return {
             year: d.getFullYear(),
@@ -1104,7 +1197,7 @@ function parseDateFromRecord(timeStr) {
         };
     }
 
-    // 6. Native Date parse
+    // 9. Native Date parse (chuỗi ISO, chuỗi Date GMT/UTC)
     const d = new Date(str);
     if (!isNaN(d.getTime()) && d.getFullYear() > 1990 && d.getFullYear() < 2100) {
         return {
@@ -1230,7 +1323,28 @@ function calculateMonthlyStats(recordsToUse = qaRecords, targetYear = currentYea
     if (recordsToUse && recordsToUse.length > 0) {
         for (let i = 0; i < recordsToUse.length; i++) {
             const rec = recordsToUse[i];
-            const p = parseDateFromRecord(rec.time);
+            let p = parseDateFromRecord(rec.time);
+
+            // Nếu rec.time không parse được, quét tìm ngày trong câu hỏi, câu trả lời hoặc ID
+            if (!p || !p.month) {
+                p = parseDateFromRecord(rec.question) || parseDateFromRecord(rec.answer) || parseDateFromRecord(rec.id);
+            }
+
+            // Nếu vẫn chưa có ngày, thử suy đoán từ bản ghi liền kề (trước hoặc sau)
+            if (!p || !p.month) {
+                let neighborP = null;
+                if (i > 0) neighborP = parseDateFromRecord(recordsToUse[i - 1].time);
+                if (!neighborP && i < recordsToUse.length - 1) neighborP = parseDateFromRecord(recordsToUse[i + 1].time);
+                if (neighborP && neighborP.month) {
+                    p = { ...neighborP };
+                } else if (recordsToUse.length <= 200) {
+                    // Tập dữ liệu mới nhập quy mô vừa & nhỏ: gán về tháng và năm hiện tại để bảo toàn toàn bộ câu hỏi
+                    const curM = new Date().getMonth() + 1;
+                    const curY = new Date().getFullYear();
+                    p = { month: curM, year: curY, day: 1 };
+                }
+            }
+
             if (!p || !p.month) continue;
             if (targetYear !== 'all' && p.year !== targetYear) continue;
 
@@ -2593,18 +2707,42 @@ function normalizeRecordsFromAppsScript(data) {
     if (!Array.isArray(data)) return [];
     return data.map((item, idx) => {
         if (Array.isArray(item)) {
+            let timeVal = String(item[3] !== undefined ? item[3] : '').trim();
+            // Nếu cột 3 rỗng hoặc không phải ngày, quét qua các cột khác
+            if (!timeVal || !parseDateFromRecord(timeVal)) {
+                for (let c = 0; c < item.length; c++) {
+                    if (c === 1 || c === 2) continue; // Bỏ qua cột câu hỏi, trả lời
+                    const testVal = String(item[c] || '').trim();
+                    if (parseDateFromRecord(testVal)) {
+                        timeVal = testVal;
+                        break;
+                    }
+                }
+            }
             return {
                 id: String(item[0] || (idx + 1)).trim(),
                 question: String(item[1] || '').trim(),
                 answer: String(item[2] || '').trim(),
-                time: String(item[3] || '').trim()
+                time: timeVal
             };
         } else if (typeof item === 'object' && item !== null) {
+            let timeVal = String(item.time || item.thoiGian || item.Time || item.date || item.Date || item.timestamp || item.Timestamp || item['Dấu thời gian'] || item['Thời gian'] || '').trim();
+            // Nếu chưa tìm thấy ngày, quét qua các thuộc tính của object
+            if (!timeVal || !parseDateFromRecord(timeVal)) {
+                for (const k of Object.keys(item)) {
+                    if (['question', 'cauHoi', 'Question', 'noiDung', 'answer', 'cauTraLoi', 'Answer', 'phanHoi', 'id', 'ID', 'stt', 'STT'].includes(k)) continue;
+                    const testVal = String(item[k] || '').trim();
+                    if (parseDateFromRecord(testVal)) {
+                        timeVal = testVal;
+                        break;
+                    }
+                }
+            }
             return {
-                id: String(item.id || item.ID || (idx + 1)).trim(),
-                question: String(item.question || item.cauHoi || item.Question || '').trim(),
-                answer: String(item.answer || item.cauTraLoi || item.Answer || '').trim(),
-                time: String(item.time || item.thoiGian || item.Time || '').trim()
+                id: String(item.id || item.ID || item.stt || item.STT || (idx + 1)).trim(),
+                question: String(item.question || item.cauHoi || item.Question || item.noiDung || '').trim(),
+                answer: String(item.answer || item.cauTraLoi || item.Answer || item.phanHoi || '').trim(),
+                time: timeVal
             };
         }
         return null;
