@@ -927,14 +927,6 @@ function doGet(e) {
     var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "";
     var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
 
-    if (action !== "read") {
-      var msg = { status: "success", message: "Webhook Google Sheet đã sẵn sàng hoạt động!" };
-      if (callback) {
-        return ContentService.createTextOutput(callback + "(" + JSON.stringify(msg) + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
-      }
-      return ContentService.createTextOutput("Webhook Google Sheet đã sẵn sàng hoạt động!");
-    }
-
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var targetGid = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.gid) ? Number(e.parameter.gid) : 874461169;
     var sheet = null;
@@ -943,6 +935,37 @@ function doGet(e) {
       if (sheets[s].getSheetId() == targetGid) { sheet = sheets[s]; break; }
     }
     if (!sheet) sheet = ss.getActiveSheet() || sheets[0];
+
+    // GHI GIAO DỊCH MỚI QUA GET/JSONP (action=add) - Xác thực kết quả trực tiếp
+    if (action === "add" &amp;&amp; e &amp;&amp; e.parameter &amp;&amp; e.parameter.data) {
+      var item = JSON.parse(e.parameter.data);
+      var chi = item.expense !== undefined ? item.expense : (item.chi || 0);
+      var tang = item.income !== undefined ? item.income : (item.tang || 0);
+      var conLai = item.balance !== undefined ? item.balance : item.conLai;
+      var thoiGian = item.time || item.thoiGian || "";
+      var ghiChu = item.description || item.ghiChu || item.noiDung || "";
+
+      sheet.appendRow([
+        (chi === 0 || chi === "" || chi === null) ? "" : Number(chi),
+        (tang === 0 || tang === "" || tang === null) ? "" : Number(tang),
+        (conLai === "" || conLai === null || conLai === undefined) ? "" : Number(conLai),
+        String(thoiGian),
+        String(ghiChu)
+      ]);
+      SpreadsheetApp.flush();
+
+      var addOut = JSON.stringify({ status: "success", action: "add", rowsAdded: 1, message: "Đã ghi giao dịch vào Google Sheet!" });
+      if (callback) return ContentService.createTextOutput(callback + "(" + addOut + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+      return ContentService.createTextOutput(addOut).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action !== "read") {
+      var msg = { status: "success", message: "Webhook Google Sheet đã sẵn sàng hoạt động!" };
+      if (callback) {
+        return ContentService.createTextOutput(callback + "(" + JSON.stringify(msg) + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+      }
+      return ContentService.createTextOutput("Webhook Google Sheet đã sẵn sàng hoạt động!");
+    }
 
     var lastRow = sheet.getLastRow();
     var lastCol = sheet.getLastColumn();

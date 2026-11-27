@@ -2076,44 +2076,84 @@ function getActiveWebhookUrl2() {
 }
 
 /**
- * Gửi dữ liệu hàng mới qua Google Apps Script Webhook để thêm thẳng vào Google Sheet (chạy ngầm chống lag)
+ * Gửi dữ liệu hàng mới qua Google Apps Script Web App để thêm thẳng vào Google Sheet
+ * Ưu tiên kênh JSONP (action=add) để nhận phản hồi xác thực 100% từ Google Sheet; tự động dự phòng POST (doPost)
  */
 async function sendRowToGoogleSheetWebhook(webhookUrl, rowData) {
+    const payload = {
+        expense: rowData.expense,
+        income: rowData.income,
+        balance: rowData.balance,
+        time: rowData.time,
+        description: rowData.description,
+        ghiChu: rowData.description,
+        noiDung: rowData.description,
+        gid: DEFAULT_SHEET_GID
+    };
+
     try {
-        showToast("Đang đồng bộ giao dịch lên Google Sheet...", "info");
-        
-        // Gửi ngầm (asynchronous background) - giao diện người dùng không bị đơ/lag
-        fetch(webhookUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: {
-                'Content-Type': 'text/plain;charset=utf-8'
-            },
-            body: JSON.stringify({
-                expense: rowData.expense,
-                income: rowData.income,
-                balance: rowData.balance,
-                time: rowData.time,
-                description: rowData.description,
-                ghiChu: rowData.description,
-                noiDung: rowData.description,
-                gid: DEFAULT_SHEET_GID
-            })
-        }).then(() => {
-            showToast("Đã đồng bộ giao dịch trực tiếp vào file Google Sheet thành công!", "success");
-            // Sau 4s (để Google Sheets kịp flush ra GViz), tự động làm mới để lấy số liệu cập nhật từ Google Sheet
-            setTimeout(() => {
-                loadDataFromGoogleSheet(currentGoogleSheetUrl, false);
-            }, 4000);
-        }).catch(err => {
-            console.warn("Lỗi gửi dữ liệu tới Webhook:", err);
-            showToast("Đã lưu trên website nhưng gửi tới Webhook gặp trục trặc!", "warning");
+        showToast("Đang ghi giao dịch vào Google Sheet...", "info");
+
+        // Thử ghi qua JSONP (action=add) để nhận phản hồi chính xác thành công/thất bại từ Apps Script
+        const jsonpAdd = () => new Promise((resolve, reject) => {
+            const cbName = 'appsScriptAddCb_' + Math.floor(Math.random() * 1000000);
+            const script = document.createElement('script');
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error("Timeout"));
+            }, 10000);
+
+            function cleanup() {
+                clearTimeout(timer);
+                if (window[cbName]) delete window[cbName];
+                if (script.parentNode) script.parentNode.removeChild(script);
+            }
+
+            window[cbName] = function(res) {
+                cleanup();
+                if (res && res.status === 'success' && (res.rowsAdded > 0 || res.action === 'add')) {
+                    resolve(res);
+                } else {
+                    reject(new Error(res && res.message ? res.message : "Apps Script chưa hỗ trợ action=add qua doGet"));
+                }
+            };
+
+            const dataStr = encodeURIComponent(JSON.stringify(payload));
+            script.src = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=add&data=${dataStr}&callback=${cbName}&t=${Date.now()}`;
+            script.onerror = () => {
+                cleanup();
+                reject(new Error("Lỗi kết nối Apps Script"));
+            };
+            document.head.appendChild(script);
         });
 
-        return true;
+        try {
+            await jsonpAdd();
+            showToast("Đã ghi giao dịch trực tiếp vào file Google Sheet thành công!", "success");
+            setTimeout(() => {
+                loadDataFromGoogleSheet(currentGoogleSheetUrl, false);
+            }, 2500);
+            return true;
+        } catch (jsonpErr) {
+            // Dự phòng: Gửi qua POST (doPost) nếu Apps Script chỉ có doPost hoặc chuỗi dài
+            console.log("Chuyển sang gửi qua POST (doPost):", jsonpErr.message);
+            await fetch(webhookUrl, {
+                method: 'POST',
+                mode: 'no-cors',
+                headers: {
+                    'Content-Type': 'text/plain;charset=utf-8'
+                },
+                body: JSON.stringify(payload)
+            });
+            showToast("Đã gửi yêu cầu ghi giao dịch tới Google Sheet (doPost)! Đang kiểm tra đồng bộ...", "info");
+            setTimeout(() => {
+                loadDataFromGoogleSheet(currentGoogleSheetUrl, false);
+            }, 3500);
+            return true;
+        }
     } catch (err) {
         console.warn("Lỗi gửi dữ liệu tới Google Apps Script Webhook:", err);
-        showToast("Đã lưu trên website nhưng chưa thể gửi tới Webhook (hãy kiểm tra URL Apps Script)!", "warning");
+        showToast("Đã lưu trên website nhưng chưa thể ghi vào Google Sheet (hãy kiểm tra lại mã Apps Script)!", "warning");
         return false;
     }
 }
