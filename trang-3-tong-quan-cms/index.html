@@ -11,9 +11,9 @@
     <!-- Font Awesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
     <!-- Chart.js (Offline first, CDN fallback) -->
-    <script src="chart.umd.min.js"></script>
+    <script src="../shared/chart.umd.min.js"></script>
     <!-- PapaParse (Offline first, CDN fallback) -->
-    <script src="papaparse.min.js"></script>
+    <script src="../shared/papaparse.min.js"></script>
     <script>
         if (typeof Chart === 'undefined') {
             document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"><\/script>');
@@ -22,7 +22,7 @@
             document.write('<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"><\/script>');
         }
     </script>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="../shared/style.css">
 </head>
 <body class="page-index3">
     <div class="app-layout">
@@ -41,26 +41,26 @@
             <nav class="sidebar-nav">
                 <ul class="nav-list">
                     <li class="nav-item active">
-                        <a href="index3.html" class="nav-link">
+                        <a href="index.html" class="nav-link">
                             <i class="fa-solid fa-chart-pie nav-icon"></i>
                             <span class="nav-label">Tổng quan hệ thống</span>
                             <span class="nav-badge green-badge">Trang 3</span>
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a href="index.html" class="nav-link">
+                        <a href="../trang-1-hoi-dap/index.html" class="nav-link">
                             <i class="fa-solid fa-comments nav-icon"></i>
                             <span class="nav-label">Trang 1: Thống kê Tin nhắn</span>
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a href="index2.html" class="nav-link">
+                        <a href="../trang-2-thu-chi/index.html" class="nav-link">
                             <i class="fa-solid fa-money-bill-trend-up nav-icon" style="color: #34d399;"></i>
                             <span class="nav-label">Trang 2: Thu - Chi & Quỹ</span>
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a href="index4.html" class="nav-link" style="color: #6ee7b7;">
+                        <a href="../trang-4-bao-cao/index.html" class="nav-link" style="color: #6ee7b7;">
                             <i class="fa-solid fa-file-pen nav-icon" style="color: #34d399;"></i>
                             <span class="nav-label">Soạn Thảo & In Báo Cáo</span>
                             <span class="nav-badge green-badge">Trang 4</span>
