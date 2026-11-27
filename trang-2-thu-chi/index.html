@@ -923,7 +923,71 @@ function doPost(e) {
 }
 
 function doGet(e) {
-  return ContentService.createTextOutput("Webhook Google Sheet đã sẵn sàng hoạt động!");
+  try {
+    var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "";
+    var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
+
+    if (action !== "read") {
+      var msg = { status: "success", message: "Webhook Google Sheet đã sẵn sàng hoạt động!" };
+      if (callback) {
+        return ContentService.createTextOutput(callback + "(" + JSON.stringify(msg) + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+      }
+      return ContentService.createTextOutput("Webhook Google Sheet đã sẵn sàng hoạt động!");
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var targetGid = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.gid) ? Number(e.parameter.gid) : 874461169;
+    var sheet = null;
+    var sheets = ss.getSheets();
+    for (var s = 0; s &lt; sheets.length; s++) {
+      if (sheets[s].getSheetId() == targetGid) { sheet = sheets[s]; break; }
+    }
+    if (!sheet) sheet = ss.getActiveSheet() || sheets[0];
+
+    var lastRow = sheet.getLastRow();
+    var lastCol = sheet.getLastColumn();
+    if (lastRow &lt; 2) {
+      var emptyRes = { status: "success", count: 0, data: [] };
+      if (callback) return ContentService.createTextOutput(callback + "(" + JSON.stringify(emptyRes) + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+      return ContentService.createTextOutput(JSON.stringify(emptyRes)).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var values = sheet.getRange(1, 1, lastRow, Math.max(5, lastCol)).getDisplayValues();
+    var header = values[0] || [];
+    var colExp = 0, colInc = 1, colBal = 2, colTime = 3, colDesc = 4;
+    for (var c = 0; c &lt; header.length; c++) {
+      var h = String(header[c] || "").toLowerCase().trim();
+      if (h.indexOf("chi") !== -1) colExp = c;
+      else if (h.indexOf("tăng") !== -1 || h.indexOf("thu") !== -1) colInc = c;
+      else if (h.indexOf("còn lại") !== -1 || h.indexOf("số dư") !== -1) colBal = c;
+      else if (h.indexOf("thời gian") !== -1 || h.indexOf("ngày") !== -1) colTime = c;
+      else if (h.indexOf("ghi chú") !== -1 || h.indexOf("nội dung") !== -1) colDesc = c;
+    }
+
+    var records = [];
+    for (var i = 1; i &lt; values.length; i++) {
+      var row = values[i];
+      var exp = String(row[colExp] || "").trim();
+      var inc = String(row[colInc] || "").trim();
+      var bal = String(row[colBal] || "").trim();
+      var tm = String(row[colTime] || "").trim();
+      var desc = String(row[colDesc] !== undefined ? row[colDesc] : "").trim();
+      if (exp || inc || bal || tm) {
+        records.push({ id: "GD-0" + i, expense: exp, income: inc, balance: bal, time: tm, description: desc });
+      }
+    }
+
+    var out = JSON.stringify({ status: "success", count: records.length, data: records });
+    if (callback) {
+      return ContentService.createTextOutput(callback + "(" + out + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
+    return ContentService.createTextOutput(out).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    var errOut = JSON.stringify({ status: "error", message: err.toString() });
+    var cb = (e &amp;&amp; e.parameter) ? e.parameter.callback : null;
+    if (cb) return ContentService.createTextOutput(cb + "(" + errOut + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+    return ContentService.createTextOutput(errOut).setMimeType(ContentService.MimeType.JSON);
+  }
 }</pre>
                 </div>
 
@@ -1020,8 +1084,8 @@ function doGet(e) {
     <!-- Toast Notification -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script src="sheet2_data.js?v=20261105_1130"></script>
-    <script src="app2.js?v=20261105_1130"></script>
+    <script src="sheet2_data.js?v=20261127_1110"></script>
+    <script src="app2.js?v=20261127_1110"></script>
     <script>
         // Đảm bảo tất cả nút Thêm giao dịch luôn luôn hoạt động 100% trong mọi trường hợp
         (function() {

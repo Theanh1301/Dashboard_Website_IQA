@@ -384,6 +384,16 @@ function parseDateString(timeStr) {
     const str = String(timeStr).trim();
     if (!str) return null;
 
+    // Chuỗi Date(YYYY, MM, DD) của Google GViz (tháng 0-indexed)
+    const matchGviz = str.match(/Date\((\d{4}),\s*(\d{1,2}),\s*(\d{1,2})/);
+    if (matchGviz) {
+        return {
+            year: parseInt(matchGviz[1], 10),
+            month: parseInt(matchGviz[2], 10) + 1,
+            day: parseInt(matchGviz[3], 10)
+        };
+    }
+
     const matchVn = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
     if (matchVn) {
         let da = parseInt(matchVn[1], 10);
@@ -414,9 +424,90 @@ function parseDateString(timeStr) {
 }
 
 /**
- * Đọc dữ liệu từ Google Sheet
+ * Đọc dữ liệu tài chính trực tiếp từ Google Apps Script Web App (GET/JSONP - chạy cả khi Sheet ở chế độ Riêng tư)
  */
-function loadDataFromGoogleSheet(sheetUrl, isUserClick = false) {
+async function fetchFinanceFromAppsScript(webhookUrl, gid = DEFAULT_SHEET_GID, timeoutMs = 15000) {
+    if (!webhookUrl || webhookUrl.includes('docs.google.com/spreadsheets')) {
+        throw new Error("Chưa có URL Apps Script hợp lệ");
+    }
+
+    const normalizeRows = (rawList) => {
+        if (!Array.isArray(rawList)) return [];
+        return rawList.map((item, idx) => {
+            if (!item || typeof item !== 'object') return null;
+            const exp = cleanMoneyToNumber(item.expense ?? item.chi ?? item.soTienChi ?? 0);
+            const inc = cleanMoneyToNumber(item.income ?? item.tang ?? item.thu ?? item.soTienTang ?? 0);
+            const bal = cleanMoneyToNumber(item.balance ?? item.conLai ?? item.soTienConLai ?? 0);
+            const timeVal = String(item.time || item.thoiGian || item.date || '').trim();
+            const descVal = String(item.description || item.ghiChu || item.noiDung || '').trim();
+            return {
+                id: String(item.id || `GD-0${idx + 1}`),
+                expense: exp,
+                income: inc,
+                balance: bal,
+                time: timeVal || 'Thời gian 15/10/2026',
+                description: descVal || (exp > 0 ? `Khoản chi dòng ${idx + 1}` : `Khoản tăng dòng ${idx + 1}`)
+            };
+        }).filter(r => r && (r.expense > 0 || r.income > 0 || r.balance !== 0 || r.time));
+    };
+
+    // Cách 1: Thử fetch JSON trực tiếp
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const fetchUrl = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=read&gid=${encodeURIComponent(gid)}&t=${Date.now()}`;
+        const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        if (res.ok) {
+            const text = await res.text();
+            if (text && text.trim().startsWith('{')) {
+                const json = JSON.parse(text);
+                if (json && json.status === 'success' && Array.isArray(json.data)) {
+                    return normalizeRows(json.data);
+                }
+            }
+        }
+    } catch (e1) {
+        // Fallback sang JSONP bên dưới
+    }
+
+    // Cách 2: JSONP Stream (miễn nhiễm CORS & redirect trên file:///)
+    return new Promise((resolve, reject) => {
+        const cbName = 'appsScriptFinCb_' + Math.floor(Math.random() * 1000000);
+        const script = document.createElement('script');
+        const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error("Timeout hoặc Apps Script chưa cập nhật hàm doGet đọc dữ liệu"));
+        }, timeoutMs);
+
+        function cleanup() {
+            clearTimeout(timer);
+            if (window[cbName]) delete window[cbName];
+            if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = function(res) {
+            cleanup();
+            if (res && res.status === 'success' && Array.isArray(res.data)) {
+                resolve(normalizeRows(res.data));
+            } else {
+                reject(new Error("Apps Script chưa trả về dữ liệu bảng tính"));
+            }
+        };
+
+        script.src = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=read&gid=${encodeURIComponent(gid)}&callback=${cbName}&t=${Date.now()}`;
+        script.onerror = () => {
+            cleanup();
+            reject(new Error("Không thể kết nối stream Apps Script"));
+        };
+        document.head.appendChild(script);
+    });
+}
+
+/**
+ * Đọc dữ liệu từ Google Sheet (Ưu tiên Apps Script bảo mật -> GViz JSONP -> CSV)
+ */
+async function loadDataFromGoogleSheet(sheetUrl, isUserClick = false) {
     const bannerSheetDesc = document.getElementById('bannerSheetDesc');
     const googleGuideBanner = document.getElementById('googleGuideBanner');
 
@@ -429,44 +520,79 @@ function loadDataFromGoogleSheet(sheetUrl, isUserClick = false) {
     if (gidMatch) gid = gidMatch[1];
 
     if (syncStatusTextEl) {
-        syncStatusTextEl.textContent = "Đang đồng bộ từ Google Sheet...";
+        syncStatusTextEl.textContent = "Đang đồng bộ dữ liệu mới nhất từ Google Sheet...";
     }
 
-    fetchViaJsonp(sheetId, gid, 8000)
-        .then(records => {
-            if (records && records.length > 0) {
-                const finalRecords = mergeUserAddedRows(records);
-                applyNewFinanceRows(finalRecords, "Google Sheet (Đồng bộ trực tiếp)");
+    // ƯU TIÊN 1: Đọc qua Google Apps Script Web App nếu đã cấu hình (đọc được cả Sheet Riêng tư)
+    const webhookUrl = getActiveWebhookUrl2();
+    if (webhookUrl && (webhookUrl.startsWith('http://') || webhookUrl.startsWith('https://'))) {
+        try {
+            const asRecords = await fetchFinanceFromAppsScript(webhookUrl, gid, 12000);
+            if (asRecords && asRecords.length > 0) {
+                const finalRecords = mergeUserAddedRows(asRecords);
+                applyNewFinanceRows(finalRecords, "Google Apps Script (Đồng bộ trực tiếp)");
                 if (googleGuideBanner) {
                     googleGuideBanner.classList.remove('warning');
                     if (bannerSheetDesc) {
-                        bannerSheetDesc.textContent = `Đồng bộ trực tiếp thành công từ Google Sheet (${records.length} dòng dữ liệu). Số tiền còn lại cuối cùng: ${formatCurrency(latestRemainingBalance)}.`;
+                        bannerSheetDesc.textContent = `Đồng bộ thành công qua Apps Script (${asRecords.length} dòng dữ liệu). Số tiền còn lại cuối cùng: ${formatCurrency(latestRemainingBalance)}.`;
                     }
                 }
+                if (isUserClick) {
+                    showToast(`Đã đồng bộ mới nhất ${asRecords.length} giao dịch qua Apps Script!`, "success");
+                }
+                return;
+            }
+        } catch (asErr) {
+            console.warn("Đọc qua Apps Script chưa thành công, chuyển sang thử đọc link Google Sheet trực tiếp:", asErr.message);
+        }
+    }
+
+    // ƯU TIÊN 2: Đọc qua Google GViz JSONP & CSV (yêu cầu Google Sheet bật quyền xem công khai)
+    try {
+        const records = await fetchViaJsonp(sheetId, gid, 8000);
+        if (records && records.length > 0) {
+            const finalRecords = mergeUserAddedRows(records);
+            applyNewFinanceRows(finalRecords, "Google Sheet (Đồng bộ trực tiếp)");
+            if (googleGuideBanner) {
+                googleGuideBanner.classList.remove('warning');
+                if (bannerSheetDesc) {
+                    bannerSheetDesc.textContent = `Đồng bộ trực tiếp thành công từ Google Sheet (${records.length} dòng dữ liệu). Số tiền còn lại cuối cùng: ${formatCurrency(latestRemainingBalance)}.`;
+                }
+            }
+            if (isUserClick) {
                 showToast(`Đã đồng bộ chuẩn xác ${records.length} dòng từ Google Sheet!`, "success");
             }
-        })
-        .catch(err => {
-            console.warn("Không thể tải Google Sheet qua JSONP, thử tải qua CSV:", err);
-            // Thử tải qua CSV export nếu JSONP không phản hồi
-            fetchViaCsv(sheetId, gid)
-                .then(records => {
-                    if (records && records.length > 0) {
-                        const finalRecords = mergeUserAddedRows(records);
-                        applyNewFinanceRows(finalRecords, "Google Sheet (CSV Sync)");
-                        showToast(`Đã đồng bộ thành công ${records.length} dòng từ Google Sheet CSV!`, "success");
-                    }
-                })
-                .catch(csvErr => {
-                    console.log("Sử dụng dữ liệu chuẩn Google Sheet (đã tải sẵn):", csvErr);
-                    if (syncStatusTextEl) {
-                        syncStatusTextEl.textContent = `Dữ liệu Google Sheet chuẩn (${transactionsData.length} giao dịch & Số tiền còn lại: ${formatCurrency(latestRemainingBalance)})`;
-                    }
-                    if (isUserClick) {
-                        showToast("Đã cập nhật theo số liệu mới nhất trong Google Sheet!", "info");
-                    }
-                });
-        });
+            return;
+        }
+    } catch (err) {
+        console.warn("Không thể tải Google Sheet qua JSONP, thử tải qua CSV:", err);
+    }
+
+    try {
+        const csvRecords = await fetchViaCsv(sheetId, gid);
+        if (csvRecords && csvRecords.length > 0) {
+            const finalRecords = mergeUserAddedRows(csvRecords);
+            applyNewFinanceRows(finalRecords, "Google Sheet (CSV Sync)");
+            if (isUserClick) {
+                showToast(`Đã đồng bộ thành công ${csvRecords.length} dòng từ Google Sheet CSV!`, "success");
+            }
+            return;
+        }
+    } catch (csvErr) {
+        console.warn("Không thể đồng bộ Google Sheet trực tiếp (Sheet đang riêng tư hoặc chưa cập nhật mã Apps Script doGet):", csvErr);
+    }
+
+    // Nếu cả Apps Script và Link trực tiếp đều không đọc được -> giữ dữ liệu cũ nhưng thông báo rõ ràng
+    if (syncStatusTextEl) {
+        syncStatusTextEl.textContent = `Chưa tải được dữ liệu mới từ Sheet (Đang hiển thị ${transactionsData.length} giao dịch đã lưu • Số dư: ${formatCurrency(latestRemainingBalance)})`;
+    }
+    if (googleGuideBanner && bannerSheetDesc) {
+        googleGuideBanner.classList.add('warning');
+        bannerSheetDesc.textContent = "Chưa đọc được dữ liệu mới từ Google Sheet do Sheet đang ở chế độ riêng tư hoặc Apps Script chưa cập nhật hàm doGet đọc dữ liệu. Hãy mở mục 'Cài đặt Webhook & Apps Script' để cập nhật mã hoặc bật chia sẻ công khai.";
+    }
+    if (isUserClick) {
+        showToast("Không đọc được dữ liệu mới từ Google Sheet! Vui lòng cập nhật mã Apps Script mới (hỗ trợ doGet) hoặc mở quyền xem công khai cho link Google Sheet.", "warning");
+    }
 }
 
 /**
