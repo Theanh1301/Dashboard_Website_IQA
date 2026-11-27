@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ===================================================================
  * BẢNG THỐNG KÊ CÂU HỎI / THÁNG & CÂU TRẢ LỜI / THÁNG
  * Hệ Thống Quản Lý Tin Nhắn Khảo Thí & Messenger
@@ -317,7 +317,6 @@ async function initApp() {
         try {
             const dbData = await loadLatestUpdatedDataFromDb();
             if (dbData && Array.isArray(dbData.records) && dbData.records.length > 0) {
-                qaRecords = dbData.records;
                 // Nếu bản ghi lưu trữ là tập chuyên đề tháng mới (< 500 câu):
                 // Tự động kết hợp cùng 22.944 câu hỏi lịch sử của Tháng 1 - Tháng 10
                 if (dbData.records.length < 500 && window.RAW_SHEET_DATA && window.RAW_SHEET_DATA.length > 500) {
@@ -538,7 +537,6 @@ function initEventListeners() {
     const handleSync = async () => {
         const appsScriptUrl = getActiveAppsScriptUrl1();
         if (appsScriptUrl && (appsScriptUrl.startsWith('http://') || appsScriptUrl.startsWith('https://'))) {
-            await fetchDataFromAppsScript(appsScriptUrl, true, false);
             const ok = await fetchDataFromAppsScript(appsScriptUrl, true, false);
             if (!ok && currentGoogleSheetUrl) {
                 console.log("Apps Script không phản hồi dữ liệu, tự động đồng bộ từ link Google Sheet...");
@@ -1031,9 +1029,6 @@ function applyNewRecords(records, sourceName) {
     // Kiểm tra chất lượng dữ liệu: Đếm số bản ghi có ngày tháng hợp lệ
     const validDates = records.filter(r => parseDateFromRecord(r.time) !== null).length;
 
-    // Chỉ kích hoạt cơ chế bảo vệ nếu dữ liệu truyền vào là một tập lớn (> 500 bản ghi) nhưng bị mất sạch ngày.
-    // Nếu người dùng kết nối bảng tính mới (ví dụ 25 câu, 50 câu) thì luôn giữ nguyên 100% dữ liệu thực:
-    if (records.length > 500 && validDates < 100 && window.RAW_SHEET_DATA && window.RAW_SHEET_DATA.length > 500) {
     // HỢP NHẤT THÔNG MINH BẢO TOÀN DỮ LIỆU CÁC THÁNG TRƯỚC:
     // Nếu dữ liệu mới là tập chuyên đề tháng mới (< 500 câu, ví dụ chỉ gồm 25 câu hỏi Tháng 11)
     // trong khi window.RAW_SHEET_DATA chứa 22.944 câu hỏi chuẩn của Tháng 1 -> Tháng 10:
@@ -1170,24 +1165,9 @@ function parseDateFromRecord(timeStr) {
             d = p1;
             m = p2;
         } else if (p2 > 12 && p1 <= 12) {
-            // Chắc chắn p2 là Ngày, p1 là Tháng (Chuẩn US: MM/DD/YYYY hoặc MM-DD-YYYY)
             // Chắc chắn p2 là Ngày, p1 là Tháng (Chuẩn US: MM/DD/YYYY hoặc MM-DD-YYYY, ví dụ 11/25/2026)
             d = p2;
             m = p1;
-        } else if (p1 <= 12 && p2 <= 12) {
-            // Cả 2 đều <= 12 (ví dụ 01/11/2026 hoặc 11/01/2026 hoặc 02/11/2026 hoặc 11/02/2026):
-            // Nếu một trong hai số là 11 (tháng 11):
-            if (p2 === 11) {
-                m = 11;
-                d = p1;
-            } else if (p1 === 11) {
-                m = 11;
-                d = p2;
-            } else {
-                // Mặc định quy ước Việt Nam: Ngày trước, Tháng sau
-                d = p1;
-                m = p2;
-            }
         } else {
             // Cả 2 đều <= 12 (ví dụ 11/01/2026, 01/11/2026, 11/02/2026):
             // Quy chuẩn Việt Nam: p1 là Ngày, p2 là Tháng!
@@ -1214,9 +1194,6 @@ function parseDateFromRecord(timeStr) {
                 d = p1; m = p2;
             } else if (p2 > 12 && p1 <= 12) {
                 d = p2; m = p1;
-            } else if (p2 === 11 || p1 === 11) {
-                m = 11;
-                d = (p2 === 11) ? p1 : p2;
             } else {
                 d = p1; m = p2;
             }
@@ -1322,45 +1299,6 @@ function calculateMonthlyStats(recordsToUse = qaRecords, targetYear = currentYea
         "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12"
     ];
 
-    // ƯU TIÊN SỐ 1: Phục hồi ngay lập tức bộ đệm thống kê từ lần cập nhật cuối cùng (nếu không bypass)
-    const hasPersisted = localStorage.getItem('ql_has_persisted_update') === 'true';
-    if (!bypassCache && hasPersisted && (recordsToUse === qaRecords || !recordsToUse || recordsToUse.length === 0)) {
-        if (targetYear === 2026 || targetYear === 2025) {
-            const key = targetYear === 2026 ? 'ql_cached_monthly_stats_2026' : 'ql_cached_monthly_stats_2025';
-            const cachedStr = localStorage.getItem(key);
-            if (cachedStr) {
-                try {
-                    const parsed = JSON.parse(cachedStr);
-                    if (Array.isArray(parsed) && parsed.length === 12) {
-                        return parsed;
-                    }
-                } catch (e) {}
-            }
-        } else if (targetYear === 'all') {
-            const str26 = localStorage.getItem('ql_cached_monthly_stats_2026');
-            const str25 = localStorage.getItem('ql_cached_monthly_stats_2025');
-            if (str26 && str25) {
-                try {
-                    const p26 = JSON.parse(str26);
-                    const p25 = JSON.parse(str25);
-                    if (Array.isArray(p26) && Array.isArray(p25)) {
-                        return monthNames.map((name, i) => {
-                            const q = (p26[i]?.questions || 0) + (p25[i]?.questions || 0);
-                            const a = (p26[i]?.answers || 0) + (p25[i]?.answers || 0);
-                            return {
-                                month: i + 1,
-                                monthName: name,
-                                questions: q,
-                                answers: a,
-                                rate: q > 0 ? Math.round((a / q) * 1000) / 10 : 0
-                            };
-                        });
-                    }
-                } catch (e) {}
-            }
-        }
-    }
-
     const stats = monthNames.map((name, i) => ({
         month: i + 1,
         monthName: name,
@@ -1369,7 +1307,6 @@ function calculateMonthlyStats(recordsToUse = qaRecords, targetYear = currentYea
         rate: 0
     }));
 
-    // 1. Tính toán trực tiếp từ dữ liệu trong recordsToUse
     // 1. Tính toán trực tiếp từ dữ liệu trong recordsToUse (Luôn tính toán thời gian thực 100%, không dùng cache cũ)
     if (recordsToUse && recordsToUse.length > 0) {
         for (let i = 0; i < recordsToUse.length; i++) {
@@ -2724,7 +2661,6 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
 /**
  * Tải stream JSONP từ Google Apps Script (Miễn nhiễm mọi hạn chế CORS & Redirect)
  */
-function fetchAppsScriptViaJsonp(url, timeoutMs = 15000) {
 function fetchAppsScriptViaJsonp(url, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
         const callbackName = 'appsScriptCb_' + Math.floor(Math.random() * 1000000);
