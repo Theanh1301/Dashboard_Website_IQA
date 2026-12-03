@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ===================================================================
  * BẢNG THỐNG KÊ CÂU HỎI / THÁNG & CÂU TRẢ LỜI / THÁNG
  * Hệ Thống Quản Lý Tin Nhắn Khảo Thí & Messenger
@@ -9,6 +9,8 @@
 
 // Link Google Sheet mới theo yêu cầu
 const DEFAULT_GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1PnhHfKOoG19baEy4WOQzLodhAyNRjKVPztcCMt34bzQ/edit?gid=0#gid=0";
+// Link Google Apps Script Web App mặc định (dùng chung mọi thiết bị)
+window.DEFAULT_APPS_SCRIPT_URL_PAGE1 = "https://script.google.com/macros/s/AKfycbya3LwoTmidsnnzMro_AG2UOz0rG4UOU7bu4PW74omyQrSClbCT01gFphkIRfOH2Te5/exec";
 
 // SỐ LIỆU CHUẨN XÁC 100% THEO LINK GOOGLE SHEET (22.951 BẢN GHI)
 // Năm 2026: Tổng 18.519 câu hỏi & 18.519 câu trả lời
@@ -2430,7 +2432,7 @@ function initSignatureConfig() {
    =================================================================== */
 
 const APPS_SCRIPT_URL_KEY1 = 'ql_messenger_apps_script_url';
-let currentAppsScriptUrl1 = (localStorage.getItem(APPS_SCRIPT_URL_KEY1) || '').trim();
+let currentAppsScriptUrl1 = (localStorage.getItem(APPS_SCRIPT_URL_KEY1) || window.DEFAULT_APPS_SCRIPT_URL_PAGE1 || '').trim();
 
 /**
  * Lấy URL Apps Script Web App Trang 1
