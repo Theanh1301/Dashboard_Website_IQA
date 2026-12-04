@@ -701,7 +701,7 @@ async function loadSheetDataFromUrl(url, isUserAction = false, isSilent = false)
             try {
                 const controller2 = new AbortController();
                 const timer2 = setTimeout(() => controller2.abort(), 3500);
-                const gvizCsvUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv&gid=${info.gid}`;
+                const gvizCsvUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv&gid=${info.gid}&headers=1`;
                 const res = await fetch(gvizCsvUrl, { signal: controller2.signal });
                 clearTimeout(timer2);
                 if (res.ok) {
@@ -767,12 +767,42 @@ async function loadSheetDataFromUrl(url, isUserAction = false, isSilent = false)
 }
 
 /**
+ * Nhận diện vị trí các cột từ dòng tiêu đề Google Sheet
+ * Hỗ trợ cả cấu trúc cũ (ID, Câu hỏi, Câu trả lời, Thời gian)
+ * và cấu trúc mới 6 cột (MID, ID, Câu hỏi, Câu trả lời, Thời gian, Trạng thái)
+ */
+function buildSheet1ColMap(headerCells) {
+    if (!Array.isArray(headerCells) || headerCells.length === 0) return null;
+    const map = { midIdx: -1, idIdx: -1, qIdx: -1, aIdx: -1, tIdx: -1, statusIdx: -1 };
+    let matched = 0;
+
+    headerCells.forEach((cell, idx) => {
+        const h = String(cell || '').toLowerCase().trim();
+        if (!h) return;
+        if (h === 'mid' || h === 'message_id' || h === 'message id') {
+            map.midIdx = idx; matched++;
+        } else if (h === 'id' || h === 'user id' || h === 'sender id' || h.includes('mã') || h === 'stt') {
+            map.idIdx = idx; matched++;
+        } else if (h.includes('câu hỏi') || h.includes('question') || h.includes('nội dung')) {
+            map.qIdx = idx; matched++;
+        } else if (h.includes('trả lời') || h.includes('answer') || h.includes('phản hồi') || h.includes('giải đáp')) {
+            map.aIdx = idx; matched++;
+        } else if (h.includes('thời gian') || h.includes('ngày') || h.includes('time') || h.includes('date') || h.includes('timestamp')) {
+            map.tIdx = idx; matched++;
+        } else if (h.includes('trạng thái') || h.includes('status')) {
+            map.statusIdx = idx; matched++;
+        }
+    });
+
+    return matched >= 2 ? map : null;
+}
+
 /**
  * Trích xuất các trường dữ liệu từ một dòng một cách thông minh và linh hoạt:
  * Tự động tìm đúng cột ID, Câu hỏi, Câu trả lời và Thời gian,
- * bất kể thứ tự các cột trong Google Sheet bị thay đổi hay có thêm cột phụ.
+ * bất kể thứ tự các cột trong Google Sheet bị thay đổi hay có thêm cột phụ (MID, Trạng thái).
  */
-function extractRowFields(cells) {
+function extractRowFields(cells, colMap = null) {
     if (!cells || cells.length === 0) return null;
 
     // Chuyển toàn bộ cell sang chuỗi thô
@@ -783,6 +813,22 @@ function extractRowFields(cells) {
         }
         return String(c).trim();
     });
+
+    // Nếu đã có bản đồ cột chính xác từ dòng tiêu đề
+    if (colMap && colMap.qIdx >= 0 && colMap.aIdx >= 0) {
+        let qVal = strCells[colMap.qIdx] || '';
+        if (qVal.toLowerCase().startsWith('question:')) {
+            qVal = qVal.replace(/^question:\s*/i, '').trim();
+        }
+        return {
+            mid: colMap.midIdx >= 0 ? (strCells[colMap.midIdx] || '') : '',
+            id: colMap.idIdx >= 0 ? (strCells[colMap.idIdx] || '') : (strCells[0] || ''),
+            question: qVal,
+            answer: strCells[colMap.aIdx] || '',
+            time: colMap.tIdx >= 0 ? (strCells[colMap.tIdx] || '') : '',
+            status: colMap.statusIdx >= 0 ? (strCells[colMap.statusIdx] || '') : ''
+        };
+    }
 
     // 1. Tìm cột THỜI GIAN thực sự:
     // Chứa "Thời gian", "ngày DD/MM/YYYY", "DD/MM/YYYY" hoặc "Date(...)"
@@ -807,7 +853,7 @@ function extractRowFields(cells) {
         }
     }
 
-    // 2. Tìm cột ID: Chuỗi số lớn (thường là cột 0)
+    // 2. Tìm cột ID: Chuỗi số lớn (cột 0 ở cấu trúc cũ, hoặc cột 1 ở cấu trúc mới sau cột MID)
     let idVal = '';
     let idIdx = 0;
     if (strCells.length > 0 && /^\d+$/.test(strCells[0])) {
@@ -824,10 +870,14 @@ function extractRowFields(cells) {
         }
     }
 
-    // 3. Phân biệt CÂU HỎI và CÂU TRẢ LỜI từ các cột còn lại:
+    // Nhận diện cột MID (cột 0 bắt đầu bằng m_ hoặc idIdx === 1 trên bảng >= 5 cột) và cột Trạng thái (cột >= 5)
+    const midIdx = (strCells.length >= 5 && (idIdx === 1 || /^m_/i.test(strCells[0]))) ? 0 : -1;
+    const statusIdx = (strCells.length >= 6 && tIdx === 4) ? 5 : -1;
+
+    // 3. Phân biệt CÂU HỎI và CÂU TRẢ LỜI từ các cột còn lại (loại trừ MID, ID, Thời gian, Trạng thái):
     const remainingIndices = strCells
         .map((c, idx) => idx)
-        .filter(idx => idx !== idIdx && idx !== tIdx && strCells[idx].length > 0);
+        .filter(idx => idx !== idIdx && idx !== tIdx && idx !== midIdx && idx !== statusIdx && !/^m_[A-Za-z0-9_-]{10,}$/.test(strCells[idx]) && strCells[idx].length > 0);
 
     let qVal = '';
     let aVal = '';
@@ -853,10 +903,12 @@ function extractRowFields(cells) {
     }
 
     return {
+        mid: midIdx >= 0 ? strCells[midIdx] : '',
         id: idVal,
         question: qVal,
         answer: aVal,
-        time: tVal
+        time: tVal,
+        status: statusIdx >= 0 ? strCells[statusIdx] : ''
     };
 }
 
@@ -885,16 +937,18 @@ function processRawCsvData(csvText, sourceName = "Google Sheet") {
 
     const records = [];
     const totalLines = rows.length;
+    const headerColMap = buildSheet1ColMap(rows[0]);
+    const startIndex = headerColMap ? 1 : 0;
 
     // Duyệt qua toàn bộ các dòng và trích xuất trường thông minh
-    for (let i = 0; i < totalLines; i++) {
+    for (let i = startIndex; i < totalLines; i++) {
         const r = rows[i];
         if (!r || r.length === 0) continue;
 
-        const extracted = extractRowFields(r);
+        const extracted = extractRowFields(r, headerColMap);
         if (!extracted) continue;
 
-        // Bỏ qua dòng tiêu đề
+        // Bỏ qua dòng tiêu đề nếu còn sót
         if (i === 0 && (extracted.question.toLowerCase().includes('câu hỏi') || extracted.id.toLowerCase() === 'id')) {
             continue;
         }
@@ -904,9 +958,11 @@ function processRawCsvData(csvText, sourceName = "Google Sheet") {
 
         records.push({
             id: extracted.id || String(i + 1),
+            mid: extracted.mid || '',
             question: extracted.question,
             answer: extracted.answer,
-            time: extracted.time || 'Thời gian 14:00 ngày 15/10/2026'
+            time: extracted.time || 'Thời gian 14:00 ngày 15/10/2026',
+            status: extracted.status || ''
         });
     }
 
@@ -986,10 +1042,12 @@ function fetchViaJsonp(sheetId, gid, timeoutMs = 15000) {
 
             const table = json.table;
             const results = [];
+            const headerLabels = Array.isArray(table.cols) ? table.cols.map(col => col.label || col.id || '') : [];
+            const jsonpColMap = buildSheet1ColMap(headerLabels);
 
             table.rows.forEach((row, rowIdx) => {
                 const cells = row.c || [];
-                const extracted = extractRowFields(cells);
+                const extracted = extractRowFields(cells, jsonpColMap);
                 if (!extracted) return;
 
                 // Bỏ qua dòng tiêu đề nếu vô tình lọt vào hàng dữ liệu
@@ -1000,9 +1058,11 @@ function fetchViaJsonp(sheetId, gid, timeoutMs = 15000) {
                 if (extracted.question || extracted.answer) {
                     results.push({
                         id: extracted.id || String(rowIdx + 1),
+                        mid: extracted.mid || '',
                         question: extracted.question,
                         answer: extracted.answer,
-                        time: extracted.time || 'Thời gian 14:00 ngày 15/10/2026'
+                        time: extracted.time || 'Thời gian 14:00 ngày 15/10/2026',
+                        status: extracted.status || ''
                     });
                 }
             });
@@ -1010,7 +1070,7 @@ function fetchViaJsonp(sheetId, gid, timeoutMs = 15000) {
             resolve(results);
         };
 
-        script.src = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=responseHandler:${callbackName}&gid=${gid}`;
+        script.src = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=responseHandler:${callbackName}&gid=${gid}&headers=1`;
         script.onerror = () => {
             cleanup();
             reject(new Error("Không thể tải stream script"));
@@ -2710,6 +2770,17 @@ function normalizeRecordsFromAppsScript(data) {
     if (!Array.isArray(data)) return [];
     return data.map((item, idx) => {
         if (Array.isArray(item)) {
+            const isSixCol = item.length >= 5 && (/^m_/i.test(String(item[0] || '').trim()) || /^\d{5,}$/.test(String(item[1] || '').trim()));
+            if (isSixCol) {
+                return {
+                    mid: String(item[0] || '').trim(),
+                    id: String(item[1] || (idx + 1)).trim(),
+                    question: String(item[2] || '').trim(),
+                    answer: String(item[3] || '').trim(),
+                    time: String(item[4] || '').trim(),
+                    status: String(item[5] || '').trim()
+                };
+            }
             let timeVal = String(item[3] !== undefined ? item[3] : '').trim();
             // Nếu cột 3 rỗng hoặc không phải ngày, quét qua các cột khác
             if (!timeVal || !parseDateFromRecord(timeVal)) {
@@ -2733,7 +2804,7 @@ function normalizeRecordsFromAppsScript(data) {
             // Nếu chưa tìm thấy ngày, quét qua các thuộc tính của object
             if (!timeVal || !parseDateFromRecord(timeVal)) {
                 for (const k of Object.keys(item)) {
-                    if (['question', 'cauHoi', 'Question', 'noiDung', 'answer', 'cauTraLoi', 'Answer', 'phanHoi', 'id', 'ID', 'stt', 'STT'].includes(k)) continue;
+                    if (['question', 'cauHoi', 'Question', 'noiDung', 'answer', 'cauTraLoi', 'Answer', 'phanHoi', 'id', 'ID', 'mid', 'MID', 'status', 'trangThai', 'stt', 'STT'].includes(k)) continue;
                     const testVal = String(item[k] || '').trim();
                     if (parseDateFromRecord(testVal)) {
                         timeVal = testVal;
@@ -2742,10 +2813,12 @@ function normalizeRecordsFromAppsScript(data) {
                 }
             }
             return {
+                mid: String(item.mid || item.MID || '').trim(),
                 id: String(item.id || item.ID || item.stt || item.STT || (idx + 1)).trim(),
                 question: String(item.question || item.cauHoi || item.Question || item.noiDung || '').trim(),
                 answer: String(item.answer || item.cauTraLoi || item.Answer || item.phanHoi || '').trim(),
-                time: timeVal
+                time: timeVal,
+                status: String(item.status || item.trangThai || '').trim()
             };
         }
         return null;
