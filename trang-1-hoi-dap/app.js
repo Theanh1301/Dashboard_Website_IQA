@@ -682,6 +682,46 @@ async function loadSheetDataFromUrl(url, isUserAction = false, isSilent = false)
     try {
         let csvText = null;
 
+        // Thử Endpoint 0 (Siêu nhanh): Nếu đã có sẵn >500 bản ghi nền, chỉ tải các dòng mới phát sinh qua GViz OFFSET
+        const deltaOffset = (qaRecords && qaRecords.length > 500) ? qaRecords.length : 0;
+        if (deltaOffset > 0) {
+            try {
+                const tqQuery = encodeURIComponent(`select * offset ${deltaOffset}`);
+                const deltaUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv&gid=${info.gid}&headers=1&tq=${tqQuery}`;
+                const controller0 = new AbortController();
+                const timer0 = setTimeout(() => controller0.abort(), 4500);
+                const res0 = await fetch(deltaUrl, { signal: controller0.signal, cache: 'no-store' });
+                clearTimeout(timer0);
+                if (res0.ok) {
+                    const deltaCsv = await res0.text();
+                    const deltaRecords = parseCsvToRecords(deltaCsv);
+                    if (deltaRecords !== null) {
+                        appendDeltaRecords(deltaRecords, `Google Sheet (Đồng bộ nhanh)`);
+                        if (isUserAction) {
+                            showToast(deltaRecords.length > 0
+                                ? `Đã cập nhật thêm ${deltaRecords.length.toLocaleString('vi-VN')} câu hỏi mới!`
+                                : `Dữ liệu đã ở trạng thái mới nhất (${qaRecords.length.toLocaleString('vi-VN')} bản ghi)!`, "success");
+                        }
+                        return;
+                    }
+                }
+            } catch (e0) {
+                // Thử sang JSONP Offset nếu CORS chặn fetch
+                try {
+                    const deltaRecordsJsonp = await fetchViaJsonp(info.sheetId, info.gid, 6000, deltaOffset);
+                    if (Array.isArray(deltaRecordsJsonp)) {
+                        appendDeltaRecords(deltaRecordsJsonp, `Google Sheet (Đồng bộ nhanh)`);
+                        if (isUserAction) {
+                            showToast(deltaRecordsJsonp.length > 0
+                                ? `Đã cập nhật thêm ${deltaRecordsJsonp.length.toLocaleString('vi-VN')} câu hỏi mới!`
+                                : `Dữ liệu đã ở trạng thái mới nhất (${qaRecords.length.toLocaleString('vi-VN')} bản ghi)!`, "success");
+                        }
+                        return;
+                    }
+                } catch (e0j) {}
+            }
+        }
+
         // Thử Endpoint 1: Google Sheet Raw CSV Export (Timeout 3.5s)
         try {
             const controller1 = new AbortController();
@@ -912,14 +952,8 @@ function extractRowFields(cells, colMap = null) {
     };
 }
 
-/**
- * Xử lý dữ liệu CSV dạng thô (Sử dụng PapaParse tốc độ cao cho 30,000+ dòng)
- * Mẫu cột: ID, Câu hỏi, Câu trả lời, Thời gian
- */
-function processRawCsvData(csvText, sourceName = "Google Sheet") {
+function parseCsvToRecords(csvText) {
     let rows = [];
-
-    // 1. Sử dụng PapaParse nếu có
     if (window.Papa) {
         const parsed = Papa.parse(csvText, {
             skipEmptyLines: 'greedy',
@@ -930,17 +964,13 @@ function processRawCsvData(csvText, sourceName = "Google Sheet") {
         rows = fastNativeCsvParser(csvText);
     }
 
-    if (!rows || rows.length <= 1) {
-        showToast("File không có dữ liệu hoặc định dạng không đúng!", "warning");
-        return;
-    }
+    if (!rows || rows.length === 0) return [];
 
     const records = [];
     const totalLines = rows.length;
     const headerColMap = buildSheet1ColMap(rows[0]);
     const startIndex = headerColMap ? 1 : 0;
 
-    // Duyệt qua toàn bộ các dòng và trích xuất trường thông minh
     for (let i = startIndex; i < totalLines; i++) {
         const r = rows[i];
         if (!r || r.length === 0) continue;
@@ -948,12 +978,9 @@ function processRawCsvData(csvText, sourceName = "Google Sheet") {
         const extracted = extractRowFields(r, headerColMap);
         if (!extracted) continue;
 
-        // Bỏ qua dòng tiêu đề nếu còn sót
         if (i === 0 && (extracted.question.toLowerCase().includes('câu hỏi') || extracted.id.toLowerCase() === 'id')) {
             continue;
         }
-
-        // Bỏ qua dòng trống cả câu hỏi và trả lời
         if (!extracted.question && !extracted.answer) continue;
 
         records.push({
@@ -965,7 +992,19 @@ function processRawCsvData(csvText, sourceName = "Google Sheet") {
             status: extracted.status || ''
         });
     }
+    return records;
+}
 
+/**
+ * Xử lý dữ liệu CSV dạng thô (Sử dụng PapaParse tốc độ cao cho 30,000+ dòng)
+ * Mẫu cột: ID, Câu hỏi, Câu trả lời, Thời gian
+ */
+function processRawCsvData(csvText, sourceName = "Google Sheet") {
+    const records = parseCsvToRecords(csvText);
+    if (!records || records.length === 0) {
+        showToast("File không có dữ liệu hoặc định dạng không đúng!", "warning");
+        return;
+    }
     applyNewRecords(records, sourceName);
 }
 
@@ -1018,7 +1057,7 @@ function cleanCsvCell(str) {
 /**
  * Đọc dữ liệu qua cơ chế JSONP
  */
-function fetchViaJsonp(sheetId, gid, timeoutMs = 15000) {
+function fetchViaJsonp(sheetId, gid, timeoutMs = 15000, offset = 0) {
     return new Promise((resolve, reject) => {
         const callbackName = 'gvizCallback_' + Math.floor(Math.random() * 1000000);
         const script = document.createElement('script');
@@ -1070,13 +1109,44 @@ function fetchViaJsonp(sheetId, gid, timeoutMs = 15000) {
             resolve(results);
         };
 
-        script.src = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=responseHandler:${callbackName}&gid=${gid}&headers=1`;
+        const tqParam = offset > 0 ? `&tq=${encodeURIComponent(`select * offset ${offset}`)}` : '';
+        script.src = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=responseHandler:${callbackName}&gid=${gid}&headers=1${tqParam}`;
         script.onerror = () => {
             cleanup();
             reject(new Error("Không thể tải stream script"));
         };
         document.body.appendChild(script);
     });
+}
+
+/**
+ * Hợp nhất nhanh các bản ghi mới phát sinh (Delta Sync) vào danh sách hiện có
+ */
+function appendDeltaRecords(newRecords, sourceName) {
+    const makeKey = r => `${String(r.id || '').trim()}|${String(r.question || '').trim()}|${String(r.time || '').trim()}`;
+    const existingKeys = new Set(qaRecords.map(makeKey));
+    const trulyNew = (newRecords || []).filter(r => (r.question || r.answer) && !existingKeys.has(makeKey(r)));
+
+    if (trulyNew.length > 0) {
+        qaRecords = [...qaRecords, ...trulyNew];
+        currentPage = 1;
+        saveLatestUpdatedData(qaRecords, sourceName);
+        updateDetectedYears();
+        updateMonthFilterOptions();
+        renderAllData();
+        if (sheetCountBadgeEl) {
+            sheetCountBadgeEl.textContent = qaRecords.length.toLocaleString('vi-VN');
+        }
+    } else {
+        const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+        try { localStorage.setItem('ql_last_sync_time', nowStr); } catch (e) {}
+    }
+
+    const lastSyncTime = localStorage.getItem('ql_last_sync_time') || 'vừa xong';
+    if (syncStatusTextEl) {
+        syncStatusTextEl.textContent = `Dữ liệu mới nhất sau lần cập nhật cuối (${lastSyncTime} • ${qaRecords.length.toLocaleString('vi-VN')} bản ghi)`;
+    }
+    return trulyNew.length;
 }
 
 /**
@@ -2659,22 +2729,30 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
 
     if (topRefreshBtn && isUserAction) topRefreshBtn.classList.add('spinning');
     if (syncStatusTextEl) {
-        syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ từ Google Apps Script..." : "Đang kiểm tra kết nối Apps Script...";
+        syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ nhanh từ Google Apps Script..." : "Đang kiểm tra dữ liệu mới...";
     }
+
+    // Nếu đã có >500 bản ghi nền, chỉ yêu cầu Apps Script trả các dòng mới từ dòng (qaRecords.length + 2)
+    const deltaFromRow = (qaRecords && qaRecords.length > 500) ? (qaRecords.length + 2) : 0;
 
     try {
         let rawData = null;
+        let isDeltaResponse = false;
 
         // Cách 1: Thử gọi fetch GET trực tiếp
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 8000);
-            const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'action=read&t=' + Date.now();
+            const timer = setTimeout(() => controller.abort(), deltaFromRow > 0 ? 6000 : 12000);
+            const fromParam = deltaFromRow > 0 ? `&fromRow=${deltaFromRow}` : '';
+            const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'action=read' + fromParam + '&t=' + Date.now();
             const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
             clearTimeout(timer);
             if (res.ok) {
                 const json = await res.json();
-                if (json && (json.data || json.records || Array.isArray(json))) {
+                if (json && json.delta === true) {
+                    isDeltaResponse = true;
+                    rawData = Array.isArray(json.data) ? json.data : [];
+                } else if (json && (json.data || json.records || Array.isArray(json))) {
                     rawData = json.data || json.records || json;
                 }
             }
@@ -2683,12 +2761,30 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         }
 
         // Cách 2: Nếu fetch trực tiếp bị chặn redirect, dùng JSONP Stream (100% không bị CORS)
-        if (!rawData || !Array.isArray(rawData) || rawData.length === 0) {
+        if (rawData === null) {
             try {
-                rawData = await fetchAppsScriptViaJsonp(url, 15000);
+                const jsonpRes = await fetchAppsScriptViaJsonp(url, deltaFromRow > 0 ? 10000 : 25000, deltaFromRow);
+                if (jsonpRes && jsonpRes.delta === true) {
+                    isDeltaResponse = true;
+                    rawData = Array.isArray(jsonpRes.data) ? jsonpRes.data : [];
+                } else {
+                    rawData = jsonpRes;
+                }
             } catch (e2) {
                 console.warn("Lỗi JSONP Apps Script:", e2);
             }
+        }
+
+        if (isDeltaResponse && Array.isArray(rawData)) {
+            const normalizedDelta = normalizeRecordsFromAppsScript(rawData);
+            const addedCount = appendDeltaRecords(normalizedDelta, "Google Apps Script (Đồng bộ nhanh)");
+            updateAppsScriptStatusUI1();
+            if (isUserAction && !isSilent) {
+                showToast(addedCount > 0
+                    ? `Đã đồng bộ thêm ${addedCount.toLocaleString('vi-VN')} câu hỏi mới trong tích tắc!`
+                    : `Dữ liệu đã là mới nhất (${qaRecords.length.toLocaleString('vi-VN')} câu hỏi)!`, "success");
+            }
+            return true;
         }
 
         if (rawData && Array.isArray(rawData) && rawData.length > 0) {
@@ -2701,6 +2797,12 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
                 }
                 return true;
             }
+        }
+
+        // Nếu Apps Script chậm/lỗi khi đã có dữ liệu nền -> thử nhanh GViz OFFSET làm dự phòng
+        if (deltaFromRow > 0) {
+            await loadSheetDataFromUrl(currentGoogleSheetUrl, isUserAction, isSilent);
+            return true;
         }
 
         if (isUserAction && !isSilent) {
@@ -2723,7 +2825,7 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
 /**
  * Tải stream JSONP từ Google Apps Script (Miễn nhiễm mọi hạn chế CORS & Redirect)
  */
-function fetchAppsScriptViaJsonp(url, timeoutMs = 30000) {
+function fetchAppsScriptViaJsonp(url, timeoutMs = 30000, fromRow = 0) {
     return new Promise((resolve, reject) => {
         const callbackName = 'appsScriptCb_' + Math.floor(Math.random() * 1000000);
         const script = document.createElement('script');
@@ -2742,7 +2844,9 @@ function fetchAppsScriptViaJsonp(url, timeoutMs = 30000) {
 
         window[callbackName] = function(res) {
             cleanup();
-            if (res && res.status === 'success' && res.data) {
+            if (res && res.delta === true) {
+                resolve(res);
+            } else if (res && res.status === 'success' && res.data) {
                 resolve(res.data);
             } else if (res && (res.data || res.records)) {
                 resolve(res.data || res.records);
@@ -2753,7 +2857,8 @@ function fetchAppsScriptViaJsonp(url, timeoutMs = 30000) {
             }
         };
 
-        const jsonpUrl = url + (url.includes('?') ? '&' : '?') + 'action=read&callback=' + callbackName + '&t=' + Date.now();
+        const fromParam = fromRow > 0 ? '&fromRow=' + fromRow : '';
+        const jsonpUrl = url + (url.includes('?') ? '&' : '?') + 'action=read' + fromParam + '&callback=' + callbackName + '&t=' + Date.now();
         script.src = jsonpUrl;
         script.onerror = () => {
             cleanup();

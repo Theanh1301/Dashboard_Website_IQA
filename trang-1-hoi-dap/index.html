@@ -977,17 +977,9 @@ function doGet(e) {
       return respondJson({ status: "success", count: 0, data: [] }, callback);
     }
 
-    // Đọc toàn bộ chuỗi hiển thị thực tế (nhanh, nhẹ và tránh lệch múi giờ UTC)
-    var range = sheet.getRange(1, 1, lastRow, Math.max(4, lastCol));
-    var displayValues = range.getDisplayValues();
-    var rawValues = range.getValues();
-
-    if (!displayValues || displayValues.length === 0) {
-      return respondJson({ status: "success", count: 0, data: [] }, callback);
-    }
-
-    // Tự động nhận diện cột từ dòng tiêu đề (hỗ trợ cả 4 cột cũ và 6 cột mới: MID | ID | Câu hỏi | Câu trả lời | Thời gian | Trạng thái)
-    var firstRow = displayValues[0] || [];
+    var numCols = Math.max(4, lastCol);
+    // Đọc dòng 1 để nhận diện cột (hỗ trợ cả 4 cột cũ và 6 cột mới: MID | ID | Câu hỏi | Câu trả lời | Thời gian | Trạng thái)
+    var firstRow = sheet.getRange(1, 1, 1, numCols).getDisplayValues()[0] || [];
     var isHeader = false;
     var colMid = -1, colId = 0, colQuestion = 1, colAnswer = 2, colTime = 3, colStatus = -1;
 
@@ -1008,11 +1000,27 @@ function doGet(e) {
       }
     }
 
+    // Hỗ trợ đồng bộ tăng trưởng (Delta Sync) qua tham số fromRow để tải dưới 1 giây
+    var fromRow = (e &amp;&amp; e.parameter && e.parameter.fromRow) ? parseInt(e.parameter.fromRow, 10) : 0;
+    var isDelta = fromRow &gt; 1;
+    if (isDelta &amp;&amp; fromRow &gt; lastRow) {
+      return respondJson({ status: "success", delta: true, fromRow: fromRow, totalRows: lastRow, count: 0, data: [] }, callback);
+    }
+
+    var readStartRow = isDelta ? fromRow : (isHeader ? 2 : 1);
+    if (readStartRow &gt; lastRow) {
+      return respondJson({ status: "success", delta: isDelta, totalRows: lastRow, count: 0, data: [] }, callback);
+    }
+
+    var rowCount = lastRow - readStartRow + 1;
+    var range = sheet.getRange(readStartRow, 1, rowCount, numCols);
+    var displayValues = range.getDisplayValues();
+    var rawValues = range.getValues();
+
     var tz = ss.getSpreadsheetTimeZone() || "GMT+7";
-    var startIdx = isHeader ? 1 : 0;
     var records = [];
 
-    for (var i = startIdx; i &lt; displayValues.length; i++) {
+    for (var i = 0; i &lt; displayValues.length; i++) {
       var dispRow = displayValues[i];
       var rawRow = rawValues[i];
 
@@ -1041,7 +1049,7 @@ function doGet(e) {
       if (question || answer || id) {
         records.push({
           mid: mid,
-          id: id || String(i + 1),
+          id: id || String(readStartRow + i),
           question: question,
           answer: answer,
           time: time,
@@ -1052,6 +1060,9 @@ function doGet(e) {
 
     return respondJson({
       status: "success",
+      delta: isDelta,
+      fromRow: readStartRow,
+      totalRows: lastRow,
       count: records.length,
       data: records
     }, callback);
