@@ -10,7 +10,7 @@
 // Link Google Sheet mới theo yêu cầu
 const DEFAULT_GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1PnhHfKOoG19baEy4WOQzLodhAyNRjKVPztcCMt34bzQ/edit?gid=0#gid=0";
 // Link Google Apps Script Web App mặc định (dùng chung mọi thiết bị)
-window.DEFAULT_APPS_SCRIPT_URL_PAGE1 = "https://script.google.com/macros/s/AKfycbya3LwoTmidsnnzMro_AG2UOz0rG4UOU7bu4PW74omyQrSClbCT01gFphkIRfOH2Te5/exec";
+window.DEFAULT_APPS_SCRIPT_URL_PAGE1 = "https://script.google.com/macros/s/AKfycbxKpJLW2SDpCY7a3TlDds3Hi7G_IB8quGIRMVXpkYen_Wu3IZo32ZCWPPaAXMkKVVmn/exec";
 
 // SỐ LIỆU CHUẨN XÁC 100% THEO LINK GOOGLE SHEET (22.951 BẢN GHI)
 // Năm 2026: Tổng 18.519 câu hỏi & 18.519 câu trả lời
@@ -290,6 +290,23 @@ function restoreUserAddedQuestions() {
 }
 
 /**
+ * Tải lười (lazy-load) sheet_data.js (10.9 MB) CHỈ KHI thiết bị chưa có dữ liệu trong IndexedDB
+ */
+function ensureBaselineSheetDataLoaded() {
+    if (window.RAW_SHEET_DATA && Array.isArray(window.RAW_SHEET_DATA) && window.RAW_SHEET_DATA.length > 0) {
+        return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+        const s = document.createElement('script');
+        s.src = 'sheet_data.js';
+        s.async = true;
+        s.onload = () => resolve(true);
+        s.onerror = () => resolve(false);
+        document.body.appendChild(s);
+    });
+}
+
+/**
  * Khởi tạo ứng dụng
  */
 async function initApp() {
@@ -342,8 +359,12 @@ async function initApp() {
         }
     }
 
-    // 3. Nếu chưa tải được từ IndexedDB, dùng sheet_data.js (22.951 bản ghi mới nhất) + hợp nhất bản ghi mới từ localStorage
+    // 3. Nếu chưa tải được từ IndexedDB (thiết bị mới), mới tải lười sheet_data.js (10.9 MB) và lưu vào IndexedDB cho các lần sau
     if (!loadedFromCache) {
+        if (syncStatusTextEl) {
+            syncStatusTextEl.textContent = "Đang nạp dữ liệu nền lần đầu...";
+        }
+        await ensureBaselineSheetDataLoaded();
         if (window.RAW_SHEET_DATA && Array.isArray(window.RAW_SHEET_DATA) && window.RAW_SHEET_DATA.length > 0) {
             qaRecords = window.RAW_SHEET_DATA.map(item => ({
                 id: String(item[0] || ''),
@@ -351,6 +372,8 @@ async function initApp() {
                 answer: String(item[2] || ''),
                 time: String(item[3] || '')
             }));
+            // Lưu ngay vào IndexedDB để lần mở sau không phải tải lại sheet_data.js
+            saveLatestUpdatedData(qaRecords, "Dữ liệu nền mặc định");
 
             // Hợp nhất các bản ghi mới nhất từ localStorage (nếu có)
             try {
@@ -2799,14 +2822,8 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
             }
         }
 
-        // Nếu Apps Script chậm/lỗi khi đã có dữ liệu nền -> thử nhanh GViz OFFSET làm dự phòng
-        if (deltaFromRow > 0) {
-            await loadSheetDataFromUrl(currentGoogleSheetUrl, isUserAction, isSilent);
-            return true;
-        }
-
         if (isUserAction && !isSilent) {
-            showToast("Đã kết nối Apps Script nhưng chưa nhận được dữ liệu hợp lệ. Hãy kiểm tra lại file Sheet!", "warning");
+            showToast("Apps Script phản hồi chậm hoặc chưa cập nhật mã mới (fromRow). Hãy kiểm tra lại bước Deploy!", "warning");
         }
         return false;
     } catch (err) {
