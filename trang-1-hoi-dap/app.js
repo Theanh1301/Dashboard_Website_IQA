@@ -2764,6 +2764,7 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         let rawData = null;
         let isDeltaResponse = false;
         let remoteTotalRows = 0;
+        let appsScriptServerError = '';
 
         // Cách 1: Thử gọi fetch GET trực tiếp
         try {
@@ -2774,13 +2775,23 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
             const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
             clearTimeout(timer);
             if (res.ok) {
-                const json = await res.json();
-                if (json && json.totalRows) remoteTotalRows = parseInt(json.totalRows, 10) || 0;
-                if (json && json.delta === true) {
-                    isDeltaResponse = true;
-                    rawData = Array.isArray(json.data) ? json.data : [];
-                } else if (json && (json.data || json.records || Array.isArray(json))) {
-                    rawData = json.data || json.records || json;
+                const text = await res.text();
+                if (text && text.trim().startsWith('<')) {
+                    const errMatch = text.match(/ReferenceError:[^<\n]+|TypeError:[^<\n]+|SyntaxError:[^<\n]+|Script function not found[^<\n]*/i);
+                    if (errMatch) appsScriptServerError = errMatch[0].trim();
+                } else if (text && text.trim().startsWith('{')) {
+                    const json = JSON.parse(text);
+                    if (json && json.status === 'error' && json.message) {
+                        appsScriptServerError = json.message;
+                    } else {
+                        if (json && json.totalRows) remoteTotalRows = parseInt(json.totalRows, 10) || 0;
+                        if (json && json.delta === true) {
+                            isDeltaResponse = true;
+                            rawData = Array.isArray(json.data) ? json.data : [];
+                        } else if (json && (json.data || json.records || Array.isArray(json))) {
+                            rawData = json.data || json.records || json;
+                        }
+                    }
                 }
             }
         } catch (e1) {
@@ -2788,7 +2799,7 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         }
 
         // Cách 2: Nếu fetch trực tiếp bị chặn redirect, dùng JSONP Stream (100% không bị CORS)
-        if (rawData === null) {
+        if (rawData === null && !appsScriptServerError) {
             try {
                 const jsonpRes = await fetchAppsScriptViaJsonp(url, deltaFromRow > 0 ? 15000 : 35000, deltaFromRow);
                 if (jsonpRes && jsonpRes.totalRows) remoteTotalRows = parseInt(jsonpRes.totalRows, 10) || 0;
@@ -2801,6 +2812,16 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
             } catch (e2) {
                 console.warn("Lỗi JSONP Apps Script:", e2);
             }
+        }
+
+        if (appsScriptServerError) {
+            if (syncStatusTextEl) {
+                syncStatusTextEl.textContent = `Lỗi Apps Script: ${appsScriptServerError} (Cần Triển khai Phiên bản mới)`;
+            }
+            if (isUserAction && !isSilent) {
+                showToast(`Apps Script trên Google Sheet đang báo lỗi: "${appsScriptServerError}". Hãy vào Deploy > Manage deployments > New version!`, "warning");
+            }
+            return false;
         }
 
         if (isDeltaResponse && Array.isArray(rawData)) {
