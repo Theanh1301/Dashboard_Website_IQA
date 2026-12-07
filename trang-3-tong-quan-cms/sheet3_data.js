@@ -13,7 +13,7 @@ const DEFAULT_SHEET3_ID = "1Z70EDNp9lg1DPrAAUMmpMGf6f_rYEVZTZ2VqpRfpWpw";
 const DEFAULT_SHEET3_GID = "0";
 
 // Cấu hình URL Webhook dự phòng vĩnh viễn Trang 3 (nếu localStorage bị xóa hoặc đổi máy/trình duyệt)
-window.DEFAULT_WEBHOOK_URL_SHEET3 = "https://script.google.com/macros/s/AKfycbyI4Qew3hGVgi5zapWg8rO4SLGfPDz_hULuvAe_QYcK1LlGCcFPzM2-ZWHC2_2MqCM3/exec";
+window.DEFAULT_WEBHOOK_URL_SHEET3 = "https://script.google.com/macros/s/AKfycbwYKZcugNMUFYm5PNxFO4tXqtBOe6izvVYI8yLhGr4v6K5Z9VDAyGHv8BYel1tbpoP_/exec";
 
 // Dữ liệu mặc định ban đầu được trích xuất chính xác 100% từ Google Sheet
 const INITIAL_YEARLY_DATA = {

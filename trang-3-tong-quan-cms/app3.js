@@ -2593,10 +2593,16 @@ let lastUpdatedPayload3 = null;
 /**
  * Lấy URL Webhook Trang 3 hiện tại (kết hợp localStorage và cấu hình mặc định)
  */
+const DEPRECATED_WEBHOOK_URL_SHEET3 = 'AKfycbyI4Qew3hGVgi5zapWg8rO4SLGfPDz_hULuvAe_QYcK1LlGCcFPzM2-ZWHC2_2MqCM3';
+
 function getActiveWebhookUrl3() {
     let savedUrl = '';
     try {
         savedUrl = (localStorage.getItem('ql_sheet3_webhook_url') || '').trim();
+        if (savedUrl && savedUrl.includes(DEPRECATED_WEBHOOK_URL_SHEET3)) {
+            savedUrl = String(window.DEFAULT_WEBHOOK_URL_SHEET3 || '').trim();
+            if (savedUrl) localStorage.setItem('ql_sheet3_webhook_url', savedUrl);
+        }
     } catch (e) {}
     if (!savedUrl && window.DEFAULT_WEBHOOK_URL_SHEET3) {
         savedUrl = String(window.DEFAULT_WEBHOOK_URL_SHEET3).trim();

@@ -10,7 +10,7 @@
 // Link Google Sheet mới theo yêu cầu
 const DEFAULT_GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1PnhHfKOoG19baEy4WOQzLodhAyNRjKVPztcCMt34bzQ/edit?gid=0#gid=0";
 // Link Google Apps Script Web App mặc định (dùng chung mọi thiết bị)
-window.DEFAULT_APPS_SCRIPT_URL_PAGE1 = "https://script.google.com/macros/s/AKfycbxKpJLW2SDpCY7a3TlDds3Hi7G_IB8quGIRMVXpkYen_Wu3IZo32ZCWPPaAXMkKVVmn/exec";
+window.DEFAULT_APPS_SCRIPT_URL_PAGE1 = "https://script.google.com/macros/s/AKfycbxPcX40bMuDwD8L0jjsHHlIwsJ0qX-12KMxZ8PLOmB_uEBzbDo7vXhatW5_CZMl7h2H/exec";
 
 // SỐ LIỆU CHUẨN XÁC 100% THEO LINK GOOGLE SHEET (22.951 BẢN GHI)
 // Năm 2026: Tổng 18.519 câu hỏi & 18.519 câu trả lời
@@ -2585,21 +2585,27 @@ function initSignatureConfig() {
    =================================================================== */
 
 const APPS_SCRIPT_URL_KEY1 = 'ql_messenger_apps_script_url';
-let currentAppsScriptUrl1 = (localStorage.getItem(APPS_SCRIPT_URL_KEY1) || window.DEFAULT_APPS_SCRIPT_URL_PAGE1 || '').trim();
+const DEPRECATED_APPS_SCRIPT_URL_PAGE1 = 'AKfycbxKpJLW2SDpCY7a3TlDds3Hi7G_IB8quGIRMVXpkYen_Wu3IZo32ZCWPPaAXMkKVVmn';
+let currentAppsScriptUrl1 = '';
 
 /**
- * Lấy URL Apps Script Web App Trang 1
+ * Lấy URL Apps Script Web App Trang 1 (tự động nâng cấp nếu localStorage đang lưu link cũ bị lỗi)
  */
 function getActiveAppsScriptUrl1() {
     let saved = '';
     try {
         saved = (localStorage.getItem(APPS_SCRIPT_URL_KEY1) || '').trim();
+        if (saved && saved.includes(DEPRECATED_APPS_SCRIPT_URL_PAGE1)) {
+            saved = String(window.DEFAULT_APPS_SCRIPT_URL_PAGE1 || '').trim();
+            if (saved) localStorage.setItem(APPS_SCRIPT_URL_KEY1, saved);
+        }
     } catch (e) {}
     if (!saved && window.DEFAULT_APPS_SCRIPT_URL_PAGE1) {
         saved = String(window.DEFAULT_APPS_SCRIPT_URL_PAGE1).trim();
     }
     return saved;
 }
+currentAppsScriptUrl1 = getActiveAppsScriptUrl1();
 
 /**
  * Cập nhật giao diện trạng thái kết nối Apps Script trên Header
