@@ -2747,31 +2747,35 @@ window.copyAppsScriptCode1 = function() {
  * TẢI DỮ LIỆU TỪ GOOGLE SHEET QUA APPS SCRIPT WEB APP
  * (Bảo mật - Chạy được ngay cả khi file Google Sheet để chế độ RIÊNG TƯ / PRIVATE)
  */
-async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = false) {
+async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = false, forceFull = false) {
     if (!url) return false;
 
     if (topRefreshBtn && isUserAction) topRefreshBtn.classList.add('spinning');
     if (syncStatusTextEl) {
-        syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ nhanh từ Google Apps Script..." : "Đang kiểm tra dữ liệu mới...";
+        syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ toàn bộ từ Google Apps Script..." : "Đang kiểm tra dữ liệu mới...";
     }
 
-    // Nếu đã có >500 bản ghi nền, chỉ yêu cầu Apps Script trả các dòng mới (trừ lùi 30 dòng để không bỏ sót dòng biên)
-    const deltaFromRow = (qaRecords && qaRecords.length > 500) ? Math.max(2, qaRecords.length - 30) : 0;
+    // Khi người dùng chủ động bấm Làm mới hoặc forceFull = true: đọc toàn bộ bảng tính (fromRow = 0) để cập nhật cả dòng sửa/xóa/chèn đầu
+    // Khi chạy ngầm lúc mở trang: dùng deltaFromRow (lùi 30 dòng biên) để tải siêu tốc
+    const useFullSync = forceFull || isUserAction || !qaRecords || qaRecords.length <= 500;
+    const deltaFromRow = useFullSync ? 0 : Math.max(2, qaRecords.length - 30);
 
     try {
         let rawData = null;
         let isDeltaResponse = false;
+        let remoteTotalRows = 0;
 
         // Cách 1: Thử gọi fetch GET trực tiếp
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), deltaFromRow > 0 ? 10000 : 15000);
+            const timer = setTimeout(() => controller.abort(), deltaFromRow > 0 ? 10000 : 25000);
             const fromParam = deltaFromRow > 0 ? `&fromRow=${deltaFromRow}` : '';
             const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'action=read' + fromParam + '&t=' + Date.now();
             const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
             clearTimeout(timer);
             if (res.ok) {
                 const json = await res.json();
+                if (json && json.totalRows) remoteTotalRows = parseInt(json.totalRows, 10) || 0;
                 if (json && json.delta === true) {
                     isDeltaResponse = true;
                     rawData = Array.isArray(json.data) ? json.data : [];
@@ -2786,7 +2790,8 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         // Cách 2: Nếu fetch trực tiếp bị chặn redirect, dùng JSONP Stream (100% không bị CORS)
         if (rawData === null) {
             try {
-                const jsonpRes = await fetchAppsScriptViaJsonp(url, 25000, deltaFromRow);
+                const jsonpRes = await fetchAppsScriptViaJsonp(url, deltaFromRow > 0 ? 15000 : 35000, deltaFromRow);
+                if (jsonpRes && jsonpRes.totalRows) remoteTotalRows = parseInt(jsonpRes.totalRows, 10) || 0;
                 if (jsonpRes && jsonpRes.delta === true) {
                     isDeltaResponse = true;
                     rawData = Array.isArray(jsonpRes.data) ? jsonpRes.data : [];
@@ -2799,6 +2804,11 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         }
 
         if (isDeltaResponse && Array.isArray(rawData)) {
+            // Nếu tổng số dòng trên Google Sheet nhỏ hơn dữ liệu đang có (bị xóa/đổi sheet) -> tự động đồng bộ toàn bộ
+            if (!forceFull && remoteTotalRows > 0 && (remoteTotalRows - 1) < qaRecords.length - 5) {
+                console.log(`Phát hiện số dòng Sheet (${remoteTotalRows - 1}) khác bộ nhớ (${qaRecords.length}). Chuyển sang đồng bộ toàn bộ.`);
+                return await fetchDataFromAppsScript(url, isUserAction, isSilent, true);
+            }
             const normalizedDelta = normalizeRecordsFromAppsScript(rawData);
             const addedCount = appendDeltaRecords(normalizedDelta, "Google Apps Script (Đồng bộ nhanh)");
             updateAppsScriptStatusUI1();
