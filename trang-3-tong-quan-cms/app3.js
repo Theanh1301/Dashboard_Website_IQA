@@ -37,7 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // 2. Phục hồi dữ liệu đệm từ LocalStorage để hiển thị ngay tức thì (0ms)
-    const CACHE_VERSION = 'v6.0_nov2026_realtime';
+    const CACHE_VERSION = 'v7.0_dec2026_realtime';
     const cachedVersion = localStorage.getItem('ql_sheet3_cache_ver');
     const cachedData = localStorage.getItem('ql_sheet3_cached_data');
     if (cachedVersion === CACHE_VERSION && cachedData) {
@@ -325,7 +325,72 @@ function updateSheetLinksUI() {
 }
 
 /**
- * Đồng bộ dữ liệu trực tiếp từ Google Sheet (Tự động khi tải trang hoặc khi bấm Làm mới)
+ * Đọc dữ liệu Trang 3 trực tiếp từ Google Apps Script Web App (hoạt động cả khi Google Sheet để chế độ Riêng tư)
+ */
+async function fetchSheet3FromAppsScript(webhookUrl, gid = DEFAULT_SHEET3_GID, timeoutMs = 15000) {
+    if (!webhookUrl || webhookUrl.includes('docs.google.com/spreadsheets')) {
+        throw new Error("Chưa có URL Apps Script hợp lệ");
+    }
+
+    // Cách 1: Thử fetch JSON trực tiếp
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const fetchUrl = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=read&gid=${encodeURIComponent(gid)}&t=${Date.now()}`;
+        const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        if (res.ok) {
+            const text = await res.text();
+            if (text && text.trim().startsWith('{')) {
+                const json = JSON.parse(text);
+                if (json && json.status === 'success' && Array.isArray(json.data)) {
+                    const parsed = parseGoogleSheetRows3(json.data);
+                    if (parsed && Object.keys(parsed).length > 0) return parsed;
+                }
+            }
+        }
+    } catch (e1) {
+        // Fallback sang JSONP
+    }
+
+    // Cách 2: JSONP Stream
+    return new Promise((resolve, reject) => {
+        const cbName = 'appsScriptS3Cb_' + Math.floor(Math.random() * 1000000);
+        const script = document.createElement('script');
+        const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error("Timeout hoặc Apps Script Trang 3 chưa cập nhật hàm doGet đọc dữ liệu"));
+        }, timeoutMs);
+
+        function cleanup() {
+            clearTimeout(timer);
+            if (window[cbName]) delete window[cbName];
+            if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = function(res) {
+            cleanup();
+            if (res && res.status === 'success' && Array.isArray(res.data)) {
+                const parsed = parseGoogleSheetRows3(res.data);
+                if (parsed && Object.keys(parsed).length > 0) {
+                    resolve(parsed);
+                    return;
+                }
+            }
+            reject(new Error("Apps Script Trang 3 chưa trả về dữ liệu hợp lệ"));
+        };
+
+        script.src = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=read&gid=${encodeURIComponent(gid)}&callback=${cbName}&t=${Date.now()}`;
+        script.onerror = () => {
+            cleanup();
+            reject(new Error("Không thể kết nối stream Apps Script Trang 3"));
+        };
+        document.head.appendChild(script);
+    });
+}
+
+/**
+ * Đồng bộ dữ liệu trực tiếp từ Google Sheet (Ưu tiên Apps Script bảo mật -> CSV -> GViz JSONP)
  */
 async function syncDataFromGoogleSheet(isUserTriggered = false) {
     const topRefreshBtn = document.getElementById("topRefreshBtn");
@@ -348,19 +413,31 @@ async function syncDataFromGoogleSheet(isUserTriggered = false) {
     let parsedData = null;
 
     try {
-        // Cách 1: GViz API CSV (Ưu tiên tốc độ cao)
-        try {
-            const controller1 = new AbortController();
-            const timer1 = setTimeout(() => controller1.abort(), 3500);
-            const gvizCsvUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv&gid=${info.gid}&t=${Date.now()}`;
-            const res = await fetch(gvizCsvUrl, { cache: "no-store", signal: controller1.signal });
-            clearTimeout(timer1);
-            if (res.ok) {
-                const csvText = await res.text();
-                parsedData = parseGoogleSheetCSV3(csvText);
+        // ƯU TIÊN 0: Đọc trực tiếp qua Google Apps Script Web App (hỗ trợ cả Sheet Riêng tư)
+        const webhookUrl = typeof getActiveWebhookUrl3 === 'function' ? getActiveWebhookUrl3() : '';
+        if (webhookUrl && (webhookUrl.startsWith('http://') || webhookUrl.startsWith('https://'))) {
+            try {
+                parsedData = await fetchSheet3FromAppsScript(webhookUrl, info.gid, 12000);
+            } catch (e0) {
+                console.warn("Đọc Trang 3 qua Apps Script chưa thành công, thử đọc link Sheet trực tiếp:", e0.message);
             }
-        } catch (e1) {
-            // Lỗi mạng hoặc CORS fetch
+        }
+
+        // Cách 1: GViz API CSV (Ưu tiên tốc độ cao nếu Sheet công khai)
+        if (!parsedData) {
+            try {
+                const controller1 = new AbortController();
+                const timer1 = setTimeout(() => controller1.abort(), 3500);
+                const gvizCsvUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv&gid=${info.gid}&t=${Date.now()}`;
+                const res = await fetch(gvizCsvUrl, { cache: "no-store", signal: controller1.signal });
+                clearTimeout(timer1);
+                if (res.ok) {
+                    const csvText = await res.text();
+                    parsedData = parseGoogleSheetCSV3(csvText);
+                }
+            } catch (e1) {
+                // Lỗi mạng hoặc CORS fetch
+            }
         }
 
         // Cách 2: Raw Export CSV API
@@ -396,7 +473,7 @@ async function syncDataFromGoogleSheet(isUserTriggered = false) {
             // Lưu dữ liệu vào LocalStorage để lần mở tiếp theo tức thời
             try {
                 localStorage.setItem('ql_sheet3_cached_data', JSON.stringify(yearlyData));
-                localStorage.setItem('ql_sheet3_cache_ver', 'v6.0_nov2026_realtime');
+                localStorage.setItem('ql_sheet3_cache_ver', 'v7.0_dec2026_realtime');
                 const now = new Date();
                 const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
                 localStorage.setItem('ql_sheet3_last_sync_time', timeStr);

@@ -2755,8 +2755,8 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ nhanh từ Google Apps Script..." : "Đang kiểm tra dữ liệu mới...";
     }
 
-    // Nếu đã có >500 bản ghi nền, chỉ yêu cầu Apps Script trả các dòng mới từ dòng (qaRecords.length + 2)
-    const deltaFromRow = (qaRecords && qaRecords.length > 500) ? (qaRecords.length + 2) : 0;
+    // Nếu đã có >500 bản ghi nền, chỉ yêu cầu Apps Script trả các dòng mới (trừ lùi 30 dòng để không bỏ sót dòng biên)
+    const deltaFromRow = (qaRecords && qaRecords.length > 500) ? Math.max(2, qaRecords.length - 30) : 0;
 
     try {
         let rawData = null;
@@ -2765,7 +2765,7 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         // Cách 1: Thử gọi fetch GET trực tiếp
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), deltaFromRow > 0 ? 6000 : 12000);
+            const timer = setTimeout(() => controller.abort(), deltaFromRow > 0 ? 10000 : 15000);
             const fromParam = deltaFromRow > 0 ? `&fromRow=${deltaFromRow}` : '';
             const fetchUrl = url + (url.includes('?') ? '&' : '?') + 'action=read' + fromParam + '&t=' + Date.now();
             const res = await fetch(fetchUrl, { signal: controller.signal, cache: 'no-store' });
@@ -2786,7 +2786,7 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         // Cách 2: Nếu fetch trực tiếp bị chặn redirect, dùng JSONP Stream (100% không bị CORS)
         if (rawData === null) {
             try {
-                const jsonpRes = await fetchAppsScriptViaJsonp(url, deltaFromRow > 0 ? 10000 : 25000, deltaFromRow);
+                const jsonpRes = await fetchAppsScriptViaJsonp(url, 25000, deltaFromRow);
                 if (jsonpRes && jsonpRes.delta === true) {
                     isDeltaResponse = true;
                     rawData = Array.isArray(jsonpRes.data) ? jsonpRes.data : [];

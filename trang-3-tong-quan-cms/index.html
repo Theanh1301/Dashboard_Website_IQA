@@ -1436,7 +1436,39 @@ function doPost(e) {
 }
 
 function doGet(e) {
-  return ContentService.createTextOutput("Webhook Google Sheet Trang 3 (CMS &amp; Hoạt động) đã sẵn sàng!");
+  try {
+    var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "";
+    var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
+
+    if (action !== "read") {
+      var msg = { status: "success", message: "Webhook Google Sheet Trang 3 (CMS &amp; Hoạt động) đã sẵn sàng!" };
+      if (callback) {
+        return ContentService.createTextOutput(callback + "(" + JSON.stringify(msg) + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+      }
+      return ContentService.createTextOutput("Webhook Google Sheet Trang 3 (CMS &amp; Hoạt động) đã sẵn sàng!");
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var targetGid = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.gid) ? Number(e.parameter.gid) : 0;
+    var sheet = null;
+    var sheets = ss.getSheets();
+    for (var s = 0; s &lt; sheets.length; s++) {
+      if (sheets[s].getSheetId() == targetGid) { sheet = sheets[s]; break; }
+    }
+    if (!sheet) sheet = ss.getActiveSheet() || sheets[0];
+
+    var rows = sheet.getDataRange().getDisplayValues();
+    var out = JSON.stringify({ status: "success", count: rows.length, data: rows });
+    if (callback) {
+      return ContentService.createTextOutput(callback + "(" + out + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
+    return ContentService.createTextOutput(out).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    var errOut = JSON.stringify({ status: "error", message: err.toString() });
+    var cb = (e &amp;&amp; e.parameter) ? e.parameter.callback : null;
+    if (cb) return ContentService.createTextOutput(cb + "(" + errOut + ");").setMimeType(ContentService.MimeType.JAVASCRIPT);
+    return ContentService.createTextOutput(errOut).setMimeType(ContentService.MimeType.JSON);
+  }
 }</pre>
                 </div>
 
@@ -1465,7 +1497,7 @@ function doGet(e) {
     </div>
 
     <!-- Logic scripts -->
-    <script src="sheet3_data.js?v=20261105_1130"></script>
-    <script src="app3.js?v=20261105_1130"></script>
+    <script src="sheet3_data.js?v=20261207_1015"></script>
+    <script src="app3.js?v=20261207_1015"></script>
 </body>
 </html>

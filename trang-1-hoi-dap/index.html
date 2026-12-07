@@ -948,15 +948,12 @@
 function doGet(e) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getActiveSheet();
-    var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "read";
-    var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
     // Tự động tìm sheet có dữ liệu (hỗ trợ cả khi có nhiều tab)
     var sheet = null;
-    if (e && e.parameter && e.parameter.gid) {
+    if (e &amp;&amp; e.parameter &amp;&amp; e.parameter.gid) {
       var targetGid = parseInt(e.parameter.gid, 10);
       var allSheets = ss.getSheets();
-      for (var s = 0; s < allSheets.length; s++) {
+      for (var s = 0; s &lt; allSheets.length; s++) {
         if (allSheets[s].getSheetId() === targetGid) { sheet = allSheets[s]; break; }
       }
     }
@@ -964,8 +961,8 @@ function doGet(e) {
       sheet = ss.getActiveSheet() || ss.getSheets()[0];
     }
 
-    var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : "read";
-    var callback = (e && e.parameter && e.parameter.callback) ? e.parameter.callback : null;
+    var action = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.action) ? e.parameter.action : "read";
+    var callback = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.callback) ? e.parameter.callback : null;
 
     if (action === "ping") {
       return respondJson({ status: "success", message: "Apps Script Trang 1 đã kết nối thành công!" }, callback);
@@ -1001,8 +998,8 @@ function doGet(e) {
     }
 
     // Hỗ trợ đồng bộ tăng trưởng (Delta Sync) qua tham số fromRow để tải dưới 1 giây
-    var fromRow = (e &amp;&amp; e.parameter && e.parameter.fromRow) ? parseInt(e.parameter.fromRow, 10) : 0;
-    var isDelta = fromRow &gt; 1;
+    var fromRow = (e &amp;&amp; e.parameter &amp;&amp; e.parameter.fromRow) ? parseInt(e.parameter.fromRow, 10) : 0;
+    var isDelta = fromRow &gt; 1 &amp;&amp; lastRow &gt; 500;
     if (isDelta &amp;&amp; fromRow &gt; lastRow) {
       return respondJson({ status: "success", delta: true, fromRow: fromRow, totalRows: lastRow, count: 0, data: [] }, callback);
     }
@@ -1015,14 +1012,11 @@ function doGet(e) {
     var rowCount = lastRow - readStartRow + 1;
     var range = sheet.getRange(readStartRow, 1, rowCount, numCols);
     var displayValues = range.getDisplayValues();
-    var rawValues = range.getValues();
 
-    var tz = ss.getSpreadsheetTimeZone() || "GMT+7";
     var records = [];
 
     for (var i = 0; i &lt; displayValues.length; i++) {
       var dispRow = displayValues[i];
-      var rawRow = rawValues[i];
 
       var mid = colMid &gt;= 0 ? String(dispRow[colMid] !== undefined ? dispRow[colMid] : "").trim() : "";
       var id = String(dispRow[colId] !== undefined ? dispRow[colId] : "").trim();
@@ -1030,10 +1024,6 @@ function doGet(e) {
       var answer = String(dispRow[colAnswer] !== undefined ? dispRow[colAnswer] : "").trim();
       var time = String(dispRow[colTime] !== undefined ? dispRow[colTime] : "").trim();
       var status = colStatus &gt;= 0 ? String(dispRow[colStatus] !== undefined ? dispRow[colStatus] : "").trim() : "";
-
-      if (!time &amp;&amp; rawRow &amp;&amp; rawRow[colTime] instanceof Date) {
-        time = Utilities.formatDate(rawRow[colTime], tz, "dd/MM/yyyy HH:mm:ss");
-      }
 
       if (!time) {
         for (var k = 0; k &lt; dispRow.length; k++) {
@@ -1216,6 +1206,6 @@ function respondJson(obj, callback) {
     <!-- Toast Notification -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script src="app.js?v=20261205_2205"></script>
+    <script src="app.js?v=20261207_1015"></script>
 </body>
 </html>
