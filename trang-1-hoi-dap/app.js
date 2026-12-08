@@ -1143,15 +1143,43 @@ function fetchViaJsonp(sheetId, gid, timeoutMs = 15000, offset = 0) {
 }
 
 /**
- * Hợp nhất nhanh các bản ghi mới phát sinh (Delta Sync) vào danh sách hiện có
+ * Hợp nhất nhanh các bản ghi mới phát sinh & cập nhật bản ghi vừa chỉnh sửa (Tail/Delta Sync)
  */
 function appendDeltaRecords(newRecords, sourceName) {
     const makeKey = r => `${String(r.id || '').trim()}|${String(r.question || '').trim()}|${String(r.time || '').trim()}`;
-    const existingKeys = new Set(qaRecords.map(makeKey));
-    const trulyNew = (newRecords || []).filter(r => (r.question || r.answer) && !existingKeys.has(makeKey(r)));
+    const indexByMid = new Map();
+    const indexByKey = new Map();
+    qaRecords.forEach((r, idx) => {
+        if (r.mid) indexByMid.set(String(r.mid).trim(), idx);
+        indexByKey.set(makeKey(r), idx);
+    });
 
-    if (trulyNew.length > 0) {
-        qaRecords = [...qaRecords, ...trulyNew];
+    let addedCount = 0;
+    let updatedCount = 0;
+    const toAppend = [];
+
+    (newRecords || []).forEach(r => {
+        if (!r || (!r.question && !r.answer)) return;
+        const mid = r.mid ? String(r.mid).trim() : '';
+        const key = makeKey(r);
+        let existingIdx = (mid && indexByMid.has(mid)) ? indexByMid.get(mid) : (indexByKey.has(key) ? indexByKey.get(key) : -1);
+
+        if (existingIdx >= 0) {
+            const cur = qaRecords[existingIdx];
+            if (cur.answer !== r.answer || cur.status !== r.status || cur.time !== r.time || cur.question !== r.question) {
+                qaRecords[existingIdx] = { ...cur, ...r };
+                updatedCount++;
+            }
+        } else {
+            toAppend.push(r);
+            addedCount++;
+        }
+    });
+
+    if (addedCount > 0 || updatedCount > 0) {
+        if (toAppend.length > 0) {
+            qaRecords = [...qaRecords, ...toAppend];
+        }
         currentPage = 1;
         saveLatestUpdatedData(qaRecords, sourceName);
         updateDetectedYears();
@@ -1169,7 +1197,7 @@ function appendDeltaRecords(newRecords, sourceName) {
     if (syncStatusTextEl) {
         syncStatusTextEl.textContent = `Dữ liệu mới nhất sau lần cập nhật cuối (${lastSyncTime} • ${qaRecords.length.toLocaleString('vi-VN')} bản ghi)`;
     }
-    return trulyNew.length;
+    return addedCount + updatedCount;
 }
 
 /**
@@ -2761,10 +2789,10 @@ async function fetchDataFromAppsScript(url, isUserAction = false, isSilent = fal
         syncStatusTextEl.textContent = isUserAction ? "Đang đồng bộ toàn bộ từ Google Apps Script..." : "Đang kiểm tra dữ liệu mới...";
     }
 
-    // Khi người dùng chủ động bấm Làm mới hoặc forceFull = true: đọc toàn bộ bảng tính (fromRow = 0) để cập nhật cả dòng sửa/xóa/chèn đầu
-    // Khi chạy ngầm lúc mở trang: dùng deltaFromRow (lùi 30 dòng biên) để tải siêu tốc
-    const useFullSync = forceFull || isUserAction || !qaRecords || qaRecords.length <= 500;
-    const deltaFromRow = useFullSync ? 0 : Math.max(2, qaRecords.length - 30);
+    // Luôn đồng bộ theo cửa sổ đuôi 200 dòng gần nhất (chỉ mất <1 giây, KHÔNG bao giờ bị timeout 13MB như tải 23.000 dòng)
+    // Chỉ tải toàn bộ (fromRow = 0) khi dữ liệu nền đang ít (<= 500 dòng) hoặc forceFull = true
+    const useFullSync = forceFull || !qaRecords || qaRecords.length <= 500;
+    const deltaFromRow = useFullSync ? 0 : Math.max(2, qaRecords.length - 200);
 
     try {
         let rawData = null;
@@ -3009,6 +3037,10 @@ async function sendUpdateToAppsScript1(url, payload) {
             } else if (payload.action === 'add') {
                 showToast("Đã thêm câu hỏi mới vào Google Sheet thành công!", "success");
             }
+            // Sau 2.5s tự động đọc lại từ Google Sheet để đồng bộ chuẩn xác như Trang 2
+            setTimeout(() => {
+                fetchDataFromAppsScript(url, false, true);
+            }, 2500);
         }).catch(err => {
             console.warn("Lỗi gửi dữ liệu tới Apps Script:", err);
             showToast("Đã lưu trên website nhưng việc gửi tới Apps Script gặp sự cố!", "warning");

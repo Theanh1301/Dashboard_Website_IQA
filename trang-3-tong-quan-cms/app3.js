@@ -467,8 +467,9 @@ async function syncDataFromGoogleSheet(isUserTriggered = false) {
         }
 
         if (parsedData && Object.keys(parsedData).length > 0) {
+            // Lấy Google Sheet làm nguồn chuẩn duy nhất (giống mô hình Trang 2), không để bản lưu nháp cũ ghi đè số liệu thật
             yearlyData = parsedData;
-            applyUserModificationsToYearlyData();
+            try { localStorage.removeItem('ql_sheet3_user_modifications'); } catch (e) {}
 
             // Lưu dữ liệu vào LocalStorage để lần mở tiếp theo tức thời
             try {
@@ -2672,24 +2673,58 @@ async function sendUpdateToGoogleSheetWebhook3(webhookUrl, payload) {
     try {
         showToast(`Đang đồng bộ số liệu Tháng ${payload.month}/${payload.year} lên Google Sheet...`, "info");
         
-        // Gửi ngầm (asynchronous background) - giao diện người dùng không bị đơ/lag
-        fetch(webhookUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: {
-                'Content-Type': 'text/plain;charset=utf-8'
-            },
-            body: JSON.stringify(payload)
-        }).then(() => {
-            showToast(`Đã đồng bộ số liệu Tháng ${payload.month}/${payload.year} vào Google Sheet thành công!`, "success");
-            // Sau 4s, tự động refresh để tải số liệu mới nhất từ Google Sheet
+        const jsonpUpdate = () => new Promise((resolve, reject) => {
+            const cbName = 'appsScriptUpd3Cb_' + Math.floor(Math.random() * 1000000);
+            const script = document.createElement('script');
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error("Timeout"));
+            }, 10000);
+
+            function cleanup() {
+                clearTimeout(timer);
+                if (window[cbName]) delete window[cbName];
+                if (script.parentNode) script.parentNode.removeChild(script);
+            }
+
+            window[cbName] = function(res) {
+                cleanup();
+                if (res && res.status === 'success' && res.action === 'update') {
+                    resolve(res);
+                } else {
+                    reject(new Error(res && res.message ? res.message : "Apps Script chưa hỗ trợ action=update qua doGet"));
+                }
+            };
+
+            const dataStr = encodeURIComponent(JSON.stringify(payload));
+            script.src = webhookUrl + (webhookUrl.includes('?') ? '&' : '?') + `action=update&data=${dataStr}&callback=${cbName}&t=${Date.now()}`;
+            script.onerror = () => {
+                cleanup();
+                reject(new Error("Lỗi kết nối Apps Script"));
+            };
+            document.head.appendChild(script);
+        });
+
+        try {
+            await jsonpUpdate();
+            showToast(`Đã cập nhật Tháng ${payload.month}/${payload.year} vào Google Sheet thành công!`, "success");
             setTimeout(() => {
                 syncDataFromGoogleSheet(false);
-            }, 4000);
-        }).catch(err => {
-            console.warn("Lỗi gửi dữ liệu tới Webhook Trang 3:", err);
-            showToast("Đã lưu trên website nhưng gửi tới Webhook gặp trục trặc!", "warning");
-        });
+            }, 2500);
+        } catch (jsonpErr) {
+            await fetch(webhookUrl, {
+                method: 'POST',
+                mode: 'no-cors',
+                headers: {
+                    'Content-Type': 'text/plain;charset=utf-8'
+                },
+                body: JSON.stringify(payload)
+            });
+            showToast(`Đã gửi yêu cầu cập nhật Tháng ${payload.month}/${payload.year} vào Google Sheet!`, "success");
+            setTimeout(() => {
+                syncDataFromGoogleSheet(false);
+            }, 3500);
+        }
 
         return true;
     } catch (err) {
